@@ -53,7 +53,7 @@ void Layout::loadDesc() {
   QString type = lf.value("info").toObject().value("type").toString();
   QString name = lf.value("info").toObject().value("layout").toObject().value("name").toString();
   if (type == "transliteration") {
-    lD.type = (name == "Khipro") ? Layout_Khipro : Layout_Phonetic;
+    lD.type = (name == "Khipro Classic") ? Layout_Khipro : Layout_Phonetic;
   } else {
     lD.type = Layout_Fixed;
   }

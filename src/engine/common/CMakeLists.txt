@@ -46,7 +46,7 @@ if(OS_LINUX)
         install(FILES ${CMAKE_SOURCE_DIR}/data/avrophonetic.json
                 DESTINATION ${PROJECT_DATADIR}/layouts)
 
-        install(FILES ${CMAKE_SOURCE_DIR}/data/khipro.json
+        install(FILES ${CMAKE_SOURCE_DIR}/data/khipro_classic.json
                 DESTINATION ${PROJECT_DATADIR}/layouts)
 
         install(FILES ${CMAKE_SOURCE_DIR}/data/Borno.json
