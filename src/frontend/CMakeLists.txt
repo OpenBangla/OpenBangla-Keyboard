@@ -52,7 +52,7 @@ if(APPLE)
 
     set(LAYOUT_DATA
         "${CMAKE_SOURCE_DIR}/data/avrophonetic.json"
-        "${CMAKE_SOURCE_DIR}/data/khipro.json"
+        "${CMAKE_SOURCE_DIR}/data/khipro_classic.json"
         "${CMAKE_SOURCE_DIR}/data/Avro_Easy.json"
         "${CMAKE_SOURCE_DIR}/data/Borno.json"
         "${CMAKE_SOURCE_DIR}/data/Munir_Optima.json"
