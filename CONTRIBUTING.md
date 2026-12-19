@@ -1,53 +1,57 @@
+![Banner image of Rules of Contribution](https://github.com/mahtamun-hoque-fahim/OpenBangla-Keyboard/raw/master/data/openbangla-repo-roc-header-en.png)
+
 # Contributing to OpenBangla Keyboard (OBK)
 
-Thank you for your interest in contributing to OpenBangla Keyboard! We welcome contributions of all kinds, whether it's code, documentation, bug reports, feature requests, or helping fellow contributors.
+Thank you for your interest in contributing to OpenBangla Keyboard! <br/>
+We welcome contributions of all kinds: code, documentation, bug reports, feature requests, and helping fellow contributors.
 
-Please take a moment to review this guide before submitting your contribution.
+Please take a moment to read this guide before you submit your contribution.
 
 ## Code of Conduct
 
-We expect all contributors to adhere to our [Code of Conduct](CODE_OF_CONDUCT.md). Please read it carefully and ensure you understand and agree to its terms.
+We expect all contributors to follow our [Code of Conduct](CODE_OF_CONDUCT.md). Please read it and make sure you understand and agree to it.
 
 ## How Can I Contribute?
 
-There are many ways you can contribute to this project:
-
 ### Reporting Bugs
 
-If you encounter a bug, please help us by submitting a detailed issue. When reporting a bug, please include:
+If you find a bug, please help us by submitting a detailed issue. Include:
 
-- **A clear and descriptive title** for the issue.
-- **Steps to reproduce the bug** as precisely as possible.
-- **What you expected to happen** instead of the actual outcome.
-- **Any relevant environment information**, such as your operating system, software versions, and any specific configurations.
-- **If possible, include any error messages or screenshots** that might be helpful.
+- **A clear and descriptive title.**
+- **Steps to reproduce the bug,** as precisely as you can.
+- **What you expected to happen,** and what happened instead.
+- **Your environment,** such as your operating system, software versions and any specific configuration.
+- **Error messages or screenshots,** if you have them.
 
 ### Suggesting Enhancements
 
-We are always open to suggestions for new features and improvements. When suggesting an enhancement, please consider:
+We are always open to suggestions for new features and improvements. Please:
 
-- **Clearly describe the proposed enhancement** and its benefits.
-- **Explain the use case** and why you believe this enhancement would be valuable.
-- **If possible, suggest how the enhancement might be implemented.**
-- **Check if a similar feature request already exists** before creating a new one.
+- **Describe the enhancement** and its benefits clearly.
+- **Explain the use case** and why you think it would be valuable.
+- **Suggest how it might be implemented,** if you have an idea.
+- **Search existing issues first,** in case a similar request already exists.
 
 ### Contributing Code or Documentation
 
-If you'd like to contribute code or documentation, please follow these steps:
+If you would like to contribute code or documentation, follow these steps:
 
-1.  **Fork the repository** on your GitHub account
-2.  **Clone your fork** to your local machine
-3.  **Create a new branch** for your changes and choose a descriptive name (e.g., feature/smth, fix/smth)
-4.  **Make your changes** and ensure your code follows the project's coding style (if applicable)
-5.  **Add your changes** to Git
-6.  **Commit your changes** with a clear and concise commit message. It's highly encouraged follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for commit messages which will help us to auto-generate `CHANGELOG.md`
-7.  **Push your branch** to your fork on GitHub
-8.  **Create a Pull Request (PR)** targeting OBK's `develop` branch and while creating your PR, it's highly appreciated if you follow [Semantic PR](https://pulsar.apache.org/contribute/develop-semantic-title/) conventions
+1. **Fork the repository** to your GitHub account.
+2. **Clone your fork** to your local machine.
+3. **Create a new branch** for your changes, with a descriptive name (for example, `feature/short-description` or `fix/short-description`).
+4. **Make your changes,** and make sure your code follows the project's coding style, where one applies.
+5. **Stage your changes** with Git.
+6. **Commit your changes** with a clear, concise message. We strongly encourage you to follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) (for example, `docs: fix typo in README`), because it lets us generate `CHANGELOG.md` automatically.
+7. **Push your branch** to your fork on GitHub.
+8. **Open a Pull Request (PR)** that targets OBK's `develop` branch. We also appreciate it if your PR title follows the [Semantic PR](https://pulsar.apache.org/contribute/develop-semantic-title/) convention.
 
-> NOTE: All documentation for OBK will be managed in the [OpenBangla/manual](https://github.com/OpenBangla/manual) repository. Its contribution guidelines are the preferred and prioritized source for documentation contributions.
+To build the project locally, follow the compiling instructions in the [README](README.adoc).
+
+> [!NOTE]
+> All documentation for OBK is managed in the [OpenBangla/manual](https://github.com/OpenBangla/manual) repository. Its contribution guidelines are the preferred source for documentation contributions.
 
 ## Questions?
 
-If you have any questions about contributing, feel free to ask in [GitHub Discussions](https://github.com/OpenBangla/OpenBangla-Keyboard/discussions)!
+If you have any questions about contributing, feel free to ask in [GitHub Discussions](https://github.com/OpenBangla/OpenBangla-Keyboard/discussions).
 
-Thank you again for your contribution! We appreciate your time and effort in making OBK better.
+Thank you again for your time and effort in making OBK better!
