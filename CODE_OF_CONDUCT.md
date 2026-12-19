@@ -1,4 +1,4 @@
-
+![Banner image of Code Of Conduct](https://github.com/mahtamun-hoque-fahim/OpenBangla-Keyboard/raw/master/data/openbangla-repo-coc-header-en.png)
 # Contributor Covenant Code of Conduct
 
 ## Our Pledge
