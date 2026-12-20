@@ -196,6 +196,16 @@ bool Settings::getSuggestionIncludeEnglish() {
   return setting->value("settings/PreviewWin/IncludeEnglish", true).toBool();
 }
 
+void Settings::setShiftSpaceCommitEnglish(bool b) {
+  setting->setValue("settings/PreviewWin/ShiftSpaceEnglish", b);
+  setting->sync();
+}
+
+bool Settings::getShiftSpaceCommitEnglish() {
+  setting->sync();
+  return setting->value("settings/PreviewWin/ShiftSpaceEnglish", true).toBool();
+}
+
 void Settings::setFixedOldKarOrder(bool b) {
   setting->setValue("settings/FixedLayout/OldKarOrder", b);
   setting->sync();

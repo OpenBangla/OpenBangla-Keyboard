@@ -186,6 +186,23 @@ impl TextServiceInner {
         self.select(selected, append)
     }
 
+    /// Commit the text typed by the user (English / roman characters) followed by `append`.
+    ///
+    /// Falls back to the regular commit when the preview window is not shown (lonely suggestion).
+    pub fn commit_typed(&mut self, append: char) -> Result<()> {
+        let suggestions = self.suggestions.as_ref().unwrap();
+
+        if suggestions.is_lonely() {
+            return self.commit(Some(append));
+        }
+
+        let text = format!("{}{}", suggestions.get_typed_text(), append);
+        self.set_text(&text)?;
+
+        // `end_composition` also finishes the input session of riti.
+        self.end_composition()
+    }
+
     /// Commit the 1st suggestion and release the unrecognizable trailing characters.
     pub fn force_commit(&mut self, ch: char) -> Result<()> {
         //log::info!("[{}:{};{}] {}()", file!(), line!(), column!(), crate::function!());

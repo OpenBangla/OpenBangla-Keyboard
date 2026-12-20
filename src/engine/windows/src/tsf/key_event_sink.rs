@@ -151,11 +151,13 @@ impl TextServiceInner {
     fn parse_input(&self, keycode: u32, scancode: u32) -> Result<Input> {
         //log::info!("[{}:{};{}] {}()", file!(), line!(), column!(), crate::function!());
         let ctrl = VK_CONTROL.is_down() || VK_LCONTROL.is_down() || VK_RCONTROL.is_down();
+        let shift = VK_SHIFT.is_down() || VK_LSHIFT.is_down() || VK_RSHIFT.is_down();
 
         let input = match keycode {
             0x08 => Backspace(ctrl),
             0x09 => Tab,
             0x0D => Enter,
+            0x20 if shift => ShiftSpace,
             0x20 => Space,
             0x25 => Left,
             0x26 => Up,
@@ -223,6 +225,7 @@ enum Input {
     AltGrKey(u16),
     ShiftAltGr(u16),
     Space,
+    ShiftSpace,
     Backspace(bool), // is Ctrl
     Enter,
     Tab,
@@ -307,6 +310,13 @@ impl TextServiceInner {
                 ShiftAltGr(key) => self.keypress(key, MODIFIER_SHIFT ^ MODIFIER_ALT_GR)?,
                 Space => {
                     self.commit(Some(' '))?;
+                }
+                ShiftSpace => {
+                    if self.shift_space_english {
+                        self.commit_typed(' ')?;
+                    } else {
+                        self.commit(Some(' '))?;
+                    }
                 }
                 Enter => {
                     // self.release()?;

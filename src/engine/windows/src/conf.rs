@@ -102,6 +102,10 @@ impl Settings {
     pub fn get_suggestion_include_english(&self) -> bool {
         self.get_bool(r"settings\PreviewWin", "IncludeEnglish", true)
     }
+
+    pub fn get_shift_space_commit_english(&self) -> bool {
+        self.get_bool(r"settings\PreviewWin", "ShiftSpaceEnglish", true)
+    }
 }
 
 pub fn set_riti_config(settings: &Settings) -> Config {
@@ -121,6 +125,7 @@ pub fn set_riti_config(settings: &Settings) -> Config {
 
     config.set_ansi_encoding(settings.get_ansi_encoding());
     config.set_smart_quote(settings.get_smart_quoting());
+    config.set_shift_space_commit_english(settings.get_shift_space_commit_english());
 
     log::info!("Loaded Riti Config {:?}", config);
 

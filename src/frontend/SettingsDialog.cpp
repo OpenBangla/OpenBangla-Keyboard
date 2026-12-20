@@ -94,6 +94,7 @@ void SettingsDialog::implementSignals() {
   // General Group
   bindToggle(ui->btnEnterClosePW, ui->btnEnterClosePWStatus);
   bindToggle(ui->btnIncludeEnglishPrevWin, ui->btnIncludeEnglishPrevWinStatus);
+  bindToggle(ui->btnShiftSpaceEnglish, ui->btnShiftSpaceEnglishStatus);
   bindToggle(ui->btnSmartQuote, ui->btnSmartQuoteStatus);
 
   // Phonetic Keyboard Layout Group.
@@ -131,6 +132,7 @@ void SettingsDialog::updateSettings() {
   ui->btnSmartQuote->setChecked(gSettings->getSmartQuoting());
   ui->cmbOrientation->setCurrentIndex(gSettings->getCandidateWinHorizontal() ? 0 : 1);
   ui->btnIncludeEnglishPrevWin->setChecked(gSettings->getSuggestionIncludeEnglish());
+  ui->btnShiftSpaceEnglish->setChecked(gSettings->getShiftSpaceCommitEnglish());
   ui->cmbEncoding->setCurrentIndex(gSettings->getANSIEncoding() ? 1 : 0);
 
   // Phonetic Keyboard Layout Group.
@@ -152,6 +154,7 @@ void SettingsDialog::saveSettings() {
   gSettings->setSmartQuoting(ui->btnSmartQuote->isChecked());
   gSettings->setCandidateWinHorizontal((ui->cmbOrientation->currentIndex() == 0));
   gSettings->setSuggestionIncludeEnglish(ui->btnIncludeEnglishPrevWin->isChecked());
+  gSettings->setShiftSpaceCommitEnglish(ui->btnShiftSpaceEnglish->isChecked());
   gSettings->setANSIEncoding(ui->cmbEncoding->currentIndex() == 1);
 
   // Phonetic Keyboard Layout Group.

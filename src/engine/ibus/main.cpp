@@ -37,6 +37,7 @@ void update_with_settings() {
   riti_config_set_fixed_numpad(config, gSettings->getNumberPadFixed());
   riti_config_set_ansi_encoding(config, gSettings->getANSIEncoding());
   riti_config_set_smart_quote(config, gSettings->getSmartQuoting());
+  riti_config_set_shift_space_commit_english(config, gSettings->getShiftSpaceCommitEnglish());
 
   if(table != nullptr) {
     ibus_lookup_table_set_orientation(table, gSettings->getCandidateWinHorizontal() ? IBUS_ORIENTATION_HORIZONTAL : IBUS_ORIENTATION_VERTICAL);
@@ -115,6 +116,14 @@ void engine_commit() {
   riti_context_candidate_committed(ctx, index);
 }
 
+/* Commit the text typed by the user (English / roman characters) and end the input session. */
+void engine_commit_typed() {
+  char *text = riti_suggestion_get_typed_text(suggestion);
+  engine_commit_text(ibus_text_new_from_string(text));
+  riti_string_free(text);
+  riti_context_finish_input_session(ctx);
+}
+
 gboolean engine_process_key(guint keyval, guint keycode, guint state) {
   u_int8_t modifier = 0;
   bool ctrl_key = false;
@@ -151,6 +160,16 @@ gboolean engine_process_key(guint keyval, guint keycode, guint state) {
         return FALSE;
       }
     case IBUS_KEY_space:
+      if(riti_context_ongoing_input_session(ctx)) {
+        // Shift + Space commits the typed English text when the preview window is shown.
+        if((state & IBUS_SHIFT_MASK) && riti_config_get_shift_space_commit_english(config)
+           && !riti_suggestion_is_lonely(suggestion)) {
+          engine_commit_typed();
+        } else {
+          engine_commit();
+        }
+      }
+      return FALSE;
     case IBUS_KEY_KP_Enter:
       if(riti_context_ongoing_input_session(ctx)) {
         engine_commit();

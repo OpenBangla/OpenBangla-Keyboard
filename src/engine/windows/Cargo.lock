@@ -253,6 +253,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "m17n-im"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eeb0012985b1cf5fabbec8653144259b5c1e21626b5c1a9678a353b9956a33e5"
+dependencies = [
+ "winnow",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -269,9 +278,9 @@ dependencies = [
 
 [[package]]
 name = "okkhor"
-version = "0.8.2"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67017e8384e3c8d9c803a4fe3e1a91c314df0558e63133e077a7ea94f646793e"
+checksum = "5a98d3aad61053bfbb057eab54e9261b51c8bb42a94a17757ed0962b8247598d"
 
 [[package]]
 name = "once_cell"
@@ -453,6 +462,7 @@ dependencies = [
  "ahash",
  "edit-distance",
  "emojicon",
+ "m17n-im",
  "okkhor",
  "poriborton",
  "regex",
@@ -916,6 +926,15 @@ name = "windows_x86_64_msvc"
 version = "0.52.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
+
+[[package]]
+name = "winnow"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "winreg"

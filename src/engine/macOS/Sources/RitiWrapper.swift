@@ -103,6 +103,15 @@ public final class RitiConfig {
         riti_config_set_smart_quote(ptr, enabled)
     }
     
+    /// Whether Shift+Space should commit the typed English text
+    public var shiftSpaceCommitEnglish: Bool {
+        riti_config_get_shift_space_commit_english(ptr)
+    }
+    
+    public func setShiftSpaceCommitEnglish(_ enabled: Bool) {
+        riti_config_set_shift_space_commit_english(ptr, enabled)
+    }
+    
     internal var rawPointer: CRitiConfig {
         ptr
     }
@@ -168,6 +177,14 @@ public final class RitiSuggestion {
         return String(cString: cStr!)
     }
     
+    /// Get the text typed by the user (English / roman characters).
+    /// Only valid for a non-lonely suggestion.
+    public var typedText: String {
+        let cStr = riti_suggestion_get_typed_text(ptr)
+        defer { riti_string_free(cStr) }
+        return String(cString: cStr!)
+    }
+    
     /// Get pre-edit text for specific index
     /// - Parameter index: Index of the suggestion
     /// - Returns: Pre-edit text
@@ -182,11 +199,15 @@ public final class RitiSuggestion {
 public final class RitiContext {
     private let ptr: CRitiContext
     
+    /// Whether Shift+Space should commit the typed English text
+    public private(set) var shiftSpaceCommitEnglish: Bool = true
+    
     /// Create a new Riti context with configuration
     /// - Parameter config: Configuration object
     public init() {
         let config = loadConfig()
         ptr = riti_context_new_with_config(config.rawPointer)
+        shiftSpaceCommitEnglish = config.shiftSpaceCommitEnglish
     }
     
     deinit {
@@ -216,6 +237,7 @@ public final class RitiContext {
     public func updateEngine() {
         let config = loadConfig()
         riti_context_update_engine(ptr, config.rawPointer)
+        shiftSpaceCommitEnglish = config.shiftSpaceCommitEnglish
     }
     
     /// Check if there's an ongoing input session
@@ -261,6 +283,7 @@ func loadConfig() -> RitiConfig {
     
     config.setSmartQuote(settings.smartQuoting)
     config.setAnsiEncoding(settings.ansiEncoding)
+    config.setShiftSpaceCommitEnglish(settings.shiftSpaceCommitEnglish)
     
     return config
 }
