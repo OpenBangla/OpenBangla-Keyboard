@@ -347,6 +347,52 @@
               </layout>
              </item>
              <item>
+              <layout class="QHBoxLayout" name="rowShiftSpaceEnglish">
+               <property name="spacing">
+                <number>12</number>
+               </property>
+               <item>
+                <widget class="QLabel" name="lblShiftSpaceEnglish">
+                 <property name="text">
+                  <string>Shift+Space inputs the typed English text</string>
+                 </property>
+                 <property name="role" stdset="0">
+                  <string>primary</string>
+                 </property>
+                </widget>
+               </item>
+               <item>
+                <spacer name="spacerShiftSpaceEnglish">
+                 <property name="orientation">
+                  <enum>Qt::Orientation::Horizontal</enum>
+                 </property>
+                 <property name="sizeHint" stdset="0">
+                  <size>
+                   <width>40</width>
+                   <height>20</height>
+                  </size>
+                 </property>
+                </spacer>
+               </item>
+               <item>
+                <widget class="ToggleSwitch" name="btnShiftSpaceEnglish"/>
+               </item>
+               <item>
+                <widget class="QLabel" name="btnShiftSpaceEnglishStatus">
+                 <property name="text">
+                  <string>Off</string>
+                 </property>
+                 <property name="alignment">
+                  <set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set>
+                 </property>
+                 <property name="role" stdset="0">
+                  <string>status</string>
+                 </property>
+                </widget>
+               </item>
+              </layout>
+             </item>
+             <item>
               <layout class="QHBoxLayout" name="rowEnterClose">
                <property name="spacing">
                 <number>12</number>

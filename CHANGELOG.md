@@ -9,6 +9,7 @@
 * ANSI encoding support ([#33])
 * Smart Quoting feature ([#35])
 * Whole word deletion by <kbd>Ctrl</kbd> + <kbd>Backspace</kbd> keypress combination feature ([#36])
+* Commit the typed English text by <kbd>Shift</kbd> + <kbd>Space</kbd> keypress combination when the preview window is shown
 * Preserve user's candidate selection if the keypress was a punctuation mark in Phonetic Method ([#363])
 * Old style typing in Fixed method ([#20])
 * Inclusion of typed English word in Fixed method suggestions.

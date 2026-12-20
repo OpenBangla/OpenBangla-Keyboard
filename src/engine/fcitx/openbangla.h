@@ -63,6 +63,9 @@ public:
 
   auto candidateWinHorizontal() const { return candidateWinHorizontal_; }
   auto enterKeyClosesPrevWin() const { return enterKeyClosesPrevWin_; }
+  bool shiftSpaceCommitEnglish() const {
+    return riti_config_get_shift_space_commit_english(cfg_.get());
+  }
 
   RitiContext *context(InputContext *ic);
 

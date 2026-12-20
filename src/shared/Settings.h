@@ -96,6 +96,10 @@ public:
 
   bool getSuggestionIncludeEnglish();
 
+  void setShiftSpaceCommitEnglish(bool b);
+
+  bool getShiftSpaceCommitEnglish();
+
   void setFixedOldKarOrder(bool b);
 
   bool getFixedOldKarOrder();

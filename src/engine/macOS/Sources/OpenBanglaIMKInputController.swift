@@ -150,6 +150,25 @@ class OpenBanglaIMKInputController: IMKInputController {
             riti.finishInputSession()
         }
 
+        resetState()
+    }
+
+    // commit the text typed by the user (English / roman characters) and end the composition
+    private func commitTypedText(_ sender: Any!) {
+        guard let suggestion = self._ritiSuggestion, !suggestion.isLonely else {
+            commitComposition(sender)
+            return
+        }
+
+        openbanglaLog(logLevel: .VERBOSE, "typed text '\(suggestion.typedText)'")
+
+        writeTextToClient(downcastSender(sender), suggestion.typedText)
+        riti.finishInputSession()
+        candidatesWindow.hide()
+        resetState()
+    }
+
+    private func resetState() {
         self._originalString = ""
         self._composedString = ""
         self._candidates = []
@@ -268,7 +287,13 @@ class OpenBanglaIMKInputController: IMKInputController {
         // Space and Enter key
         if keyCode == 49 || keyCode == 36 {
             if riti.hasOngoingInputSession {
-                commitComposition(sender)
+                // Shift + Space commits the typed English text when the preview window is shown.
+                if keyCode == 49 && shift && riti.shiftSpaceCommitEnglish
+                    && self._ritiSuggestion?.isLonely == false {
+                    commitTypedText(sender)
+                } else {
+                    commitComposition(sender)
+                }
             }
             
             return false

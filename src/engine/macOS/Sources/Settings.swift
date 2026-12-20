@@ -178,6 +178,10 @@ class OpenBanglaSettings {
         get { loader.getBool("settings.PreviewWin.IncludeEnglish", defaultValue: true) }
     }
     
+    var shiftSpaceCommitEnglish: Bool {
+        get { loader.getBool("settings.PreviewWin.ShiftSpaceEnglish", defaultValue: true) }
+    }
+    
     // MARK: - Debug
     
     func printAllSettings() {

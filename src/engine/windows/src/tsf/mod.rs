@@ -68,6 +68,8 @@ struct TextServiceInner {
     composition: Option<ITfComposition>,
     suggestions: Option<Suggestion>,
     preedit: String,
+    // Shift+Space commits the typed English text
+    shift_space_english: bool,
     // display attribute provider
     display_attribute: Option<VARIANT>,
     // UI
@@ -96,6 +98,7 @@ impl TextService {
             composition: None,
             suggestions: None,
             preedit: String::with_capacity(32),
+            shift_space_english: config.get_shift_space_commit_english(),
             icon: HICON::default(),
             candidate_list: None,
             display_attribute: None,
@@ -196,6 +199,7 @@ impl TextServiceInner {
 
         let config = set_riti_config(&settings);
         self.riti.update_engine(&config);
+        self.shift_space_english = config.get_shift_space_commit_english();
 
         if let Some(candidate_list) = &self.candidate_list {
             candidate_list.set_vertical(!settings.get_candidate_win_horizontal());

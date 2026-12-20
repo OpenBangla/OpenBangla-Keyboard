@@ -153,6 +153,20 @@ public:
       reset();
     }
   }
+  // Commit the text typed by the user (English / roman characters) and end the
+  // input session.
+  void commitTyped() {
+    auto *suggestion = engine_->suggestion();
+    if (!suggestion) {
+      return;
+    }
+
+    char *txt = riti_suggestion_get_typed_text(suggestion);
+    ic_->commitString(std::string(txt));
+    riti_string_free(txt);
+    reset();
+  }
+
   void updateUI() {
     ic_->inputPanel().reset();
     do {
@@ -246,6 +260,18 @@ public:
       }
       return;
     case FcitxKey_space:
+      if (riti_context_ongoing_input_session(ctx)) {
+        // Shift + Space commits the typed English text when the preview
+        // window is shown.
+        if (key.states().test(KeyState::Shift) &&
+            engine_->shiftSpaceCommitEnglish() && engine_->suggestion() &&
+            !riti_suggestion_is_lonely(engine_->suggestion())) {
+          commitTyped();
+        } else {
+          commit();
+        }
+      }
+      return;
     case FcitxKey_KP_Enter:
       if (riti_context_ongoing_input_session(ctx)) {
         commit();
@@ -453,6 +479,8 @@ void OpenBanglaEngine::populateConfig(const RawConfig &config) {
       booleanValue(config, "settings/FixedLayout\\NumberPad", true);
   const bool ansiOutput = booleanValue(config, "settings/ANSI", false);
   const bool smartQuoting = booleanValue(config, "settings/SmartQuoting", true);
+  const bool shiftSpaceEnglish =
+      booleanValue(config, "settings/PreviewWin\\ShiftSpaceEnglish", true);
 
   if (!riti_config_set_layout_file(cfg_.get(), layoutPath.data())) {
     FCITX_OPENBANGLA_DEBUG() << "Failed to set layout file: " << layoutPath;
@@ -475,6 +503,7 @@ void OpenBanglaEngine::populateConfig(const RawConfig &config) {
   riti_config_set_fixed_numpad(cfg_.get(), numberPadFixed);
   riti_config_set_ansi_encoding(cfg_.get(), ansiOutput);
   riti_config_set_smart_quote(cfg_.get(), smartQuoting);
+  riti_config_set_shift_space_commit_english(cfg_.get(), shiftSpaceEnglish);
 
   candidateWinHorizontal_ =
       booleanValue(config, "settings/CandidateWin\\Horizontal", true);
