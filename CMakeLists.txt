@@ -234,6 +234,11 @@ elseif(APPLE)
     set(CPACK_COMPONENT_GUI_REQUIRED TRUE)
     set(CPACK_COMPONENT_GUI_DEPENDS IME)
     set(CPACK_COMPONENT_UNSPECIFIED_REQUIRED "FALSE")
+    # Disable bundle relocation: otherwise Installer puts the bundles wherever
+    # it finds an existing copy with the same bundle ID (e.g. a build tree)
+    # instead of /Applications and /Library/Input Methods.
+    set(CPACK_COMPONENT_GUI_PLIST "${CMAKE_SOURCE_DIR}/data/macos/gui-component.plist")
+    set(CPACK_COMPONENT_IME_PLIST "${CMAKE_SOURCE_DIR}/data/macos/ime-component.plist")
     set(CPACK_POSTFLIGHT_GUI_SCRIPT "${CMAKE_SOURCE_DIR}/data/productbuild/postinstall")
     set(CPACK_PRODUCTBUILD_RESOURCES_DIR "${CMAKE_SOURCE_DIR}/data/productbuild")
     set(CPACK_PRODUCTBUILD_BACKGROUND "installer.png")
