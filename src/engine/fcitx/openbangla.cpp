@@ -263,7 +263,7 @@ public:
     case FcitxKey_Down:
     case FcitxKey_Tab:
       if (riti_context_ongoing_input_session(ctx)) {
-        if (engine_->candidateWinHorizontal() && engine_->suggestion() &&
+        if (engine_->suggestion() &&
             !riti_suggestion_is_lonely(engine_->suggestion()) &&
             candidateList && candidateList->toCursorMovable()) {
           if (key.sym() == FcitxKey_Right || key.sym() == FcitxKey_Tab ||
