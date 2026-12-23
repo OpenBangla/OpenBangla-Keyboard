@@ -408,6 +408,9 @@ OpenBanglaEngine::OpenBanglaEngine(Instance *instance)
           "openbangla-keyboard"))) {
     throw std::runtime_error("Failed to create user directory");
   }
+  // riti panics without a valid layout, so start with the default one in case
+  // the saved layout can't be set.
+  riti_config_set_layout_file(cfg_.get(), "avro_phonetic");
   reloadConfig();
   instance->inputContextManager().registerProperty("openbanglaState",
                                                    &factory_);

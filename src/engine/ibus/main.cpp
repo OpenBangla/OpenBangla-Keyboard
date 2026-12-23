@@ -426,6 +426,9 @@ int main(int argc, char* argv[]) {
     gSettings = new Settings();
     UserFolders folders;
     config = riti_config_new();
+    // riti panics without a valid layout, so start with the default one in case
+    // the saved layout can't be set.
+    riti_config_set_layout_file(config, "avro_phonetic");
     update_with_settings();
     initKeycode();
     ctx = riti_context_new_with_config(config);
