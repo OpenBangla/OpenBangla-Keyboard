@@ -1,186 +1,235 @@
-//Ref : https://gist.github.com/dcode/0cfbf2699a1fe9b46ff04c41721dda74
-= ওপেনবাংলা কিবোর্ড
-ifdef::env-github[]
-:imagesdir:
- https://gist.githubusercontent.com/path/to/gist/revision/dir/with/all/images
-:tip-caption: :bulb:
-:note-caption: :information_source:
-:important-caption: :heavy_exclamation_mark:
-:caution-caption: :fire:
-:warning-caption: :warning:
-endif::[]
-ifndef::env-github[]
-:imagesdir: .
-endif::[]
-:toc:
-:toc-placement!:
+:toc: macro
+:toc-title: সূচিপত্র
+:toclevels: 2
+:icons: font
+:experimental:
 
 ++++
-<p align=right>(<a href="README.adoc"><b>Read in English</b></a>)</p>
-++++
-
-//HTML for formating the logo
-
-++++
-<p align="center">
-<img src="https://github.com/OpenBangla/OpenBangla-Keyboard/raw/master/data/128.png">
+<div align="center">
+<img src="https://github.com/mahtamun-hoque-fahim/OpenBangla-Keyboard/raw/master/data/openbangla-repo-readme-header-bn.png" alt="ওপেনবাংলা কিবোর্ড">
+<h1>ওপেনবাংলা কিবোর্ড</h1>
+<p><a href="README.adoc"><b>Read in English</b></a></p>
+<p>
+<a href="https://github.com/OpenBangla/OpenBangla-Keyboard/actions?query=workflow%3ACI+branch%3Amaster"><img src="https://github.com/OpenBangla/OpenBangla-Keyboard/workflows/CI/badge.svg" alt="CI"></a>
+<a href="https://github.com/OpenBangla/OpenBangla-Keyboard/releases"><img src="https://img.shields.io/github/downloads/OpenBangla/OpenBangla-Keyboard/total.svg?label=GitHub%20Downloads" alt="GitHub Downloads"></a>
 </p>
+
+<p><b>ওপেনবাংলা কিবোর্ড</b> গ্নু/লিনাক্স ভিত্তিক অপারেটিং সিস্টেমগুলোর জন্য একটি উন্মুক্ত, ইউনিকোড সাপোর্টেড এবং পূর্ণাঙ্গ বাংলা টাইপ করার ইনপুট মেথড।</p>
+<p>অভ্র ফোনেটিক, প্রভাত, মুনীর অপ্টিমা, জাতীয়সহ জনপ্রিয় সব লেআউট এতে আছে। দ্রুত লেখার জন্য আছে বানান সংশোধন আর স্বয়ংক্রিয় টাইপিং সুবিধা।</p>
+<p><a href="https://www.omicronlab.com/avro-keyboard.html">অভ্র কিবোর্ডের</a> প্রায় সব ফিচারই এখানে পাওয়া যায়। তাই অভ্রর ব্যবহারকারীরা লিনাক্সে এসেও নিজের চেনা পরিবেশ পাবেন।</p>
+</div>
 ++++
 
+TIP: প্রজেক্টটি ভালো লাগলে গিটহাবে একটি স্টার দিয়ে পাশে থাকুন।
 
-*ওপেনবাংলা কিবোর্ড* হচ্ছে গ্নু/লিনাক্স সিস্টেমের জন্য একটি উন্মুক্ত এবং ইউনিকোড-সমর্থিত স্বয়ংসম্পূর্ণ বাংলা লেখার সফটওয়্যার।
-
-গতিশীল লেখার উদ্দেশ্যে এতে বিভিন্ন শুদ্ধিকরণ ও স্বয়ংক্রিয় টাইপিং ব্যবস্থা রয়েছে, এবং অভ্র ফোনেটিক, প্রভাত, মুনীর অপ্টিমা, জাতীয়, ইত্যাদি সুপ্রচলিত লেআউটগুলো উপস্থিত আছে।
-
-https://www.omicronlab.com/avro-keyboard.html[অভ্র কীবোর্ডের] অধিকাংশ ফিচার ওপেনবাংলা কিবোর্ডে রয়েছে, তাই অভ্রর ব্যবহারকারীরা লিনাক্সে এসে এখানে সহজেই স্বাচ্ছন্দ্য বোধ করবেন।
-
-image:https://github.com/OpenBangla/OpenBangla-Keyboard/workflows/CI/badge.svg[CI, link=https://github.com/OpenBangla/OpenBangla-Keyboard/actions?query=workflow%3ACI+branch%3Amaster] {nbsp}
-image:https://img.shields.io/github/downloads/OpenBangla/OpenBangla-Keyboard/total.svg?label=GitHub%20Downloads[Github Downloads, link=https://img.shields.io/github/downloads/OpenBangla/OpenBangla-Keyboard/total.svg?label=GitHub%20Downloads] {nbsp}
-
-CAUTION: প্রজেক্টটি ভাল লাগলে অনুগ্রহ করে গিটহাব 🌟 দিয়ে উৎসাহিত করুন!
-
-🚧 🚧 *চলমান উন্নয়ন কর্মকাণ্ড https://github.com/OpenBangla/OpenBangla-Keyboard/tree/develop[`develop`] ব্রাঞ্চে হয়ে থাকে।* 🚧 🚧
+NOTE: চলমান উন্নয়নের কাজ link:https://github.com/OpenBangla/OpenBangla-Keyboard/tree/develop[`develop`] ব্রাঞ্চে হয়। `master` ব্রাঞ্চে থাকে ব্যবহারকারীদের জন্য রিলিজ করা সংস্করণ।
 
 toc::[]
 
-
 == ফিচারসমূহ
-* অভ্র কিবোর্ডের মত _টপ বার_, কনফিগারেশন হাতের কাছেই।
-* লেআউট প্রদর্শন উইন্ডো
-* ফোনেটিক কিবোর্ড লেআউট (অভ্র ফোনেটিক)
-  ** অভ্র ফোনেটিক টাইপিং পদ্ধতির সঙ্গে শতভাগ সামঞ্জস্যপূর্ণ।
-  ** ডিকশনারি ফিচারের সাহায্যে স্বয়ংক্রিয়ভাবে কাছাকাছি উচ্চারণের অন্যান্য শব্দ সঠিক বানাসহ প্রদর্শন করে।
-  ** প্রচুর প্রচলিত ইংরেজি শব্দসমূহও প্রদর্শন করে (যেমন "ফেসবুক", "ডাউনলোড")।
-  ** অটোকারেক্ট ফিচারের সাহায্যে প্রচুর সাধারণ ভুল বানানের সঠিক রুপটি প্রদর্শন করে।
-  ** ব্যবহারকারী নিজের পছন্দমত অটোকারেক্ট শব্দ যোগ করতে পারেন।
-  ** মূল টাইপ করা শব্দের সম্ভাব্য বিকল্প বা কাছাকাছি বানানের শব্দসমূহ প্রিভিউ উইন্ডোতে প্রদর্শন করে।
-* ফিক্সড কিবোর্ড লেআউট
-  ** ওপেনবাংলা কিবোর্ডে প্রভাত, মুনীর অপ্টিমা, অভ্র ইজি, বর্ণনা, জাতীয় কিবোর্ড লেআউট অন্তর্ভূক্ত আছে।
-  ** অভ্র কিবোর্ড লেআউট ফাইল ফরম্যাট (৫ম সংস্করণ) সমর্থন করে।
-* স্বয়ংক্রিয় টাইপিং সংশোধন সুবিধাসমূহ
-  ** স্বয়ংক্রিয় স্বরবর্ণ স্থাপন।
-  ** পুরাতন রীতির রেফ।
-  ** পূর্বপ্রচলিত -কার সংযোগ রীতি।
-  ** চন্দ্রবিন্দুর অবস্থান সংশোধন।
 
+=== সাধারণ তথ্য
 
-== ইনস্টল পদ্ধতি
+* অভ্র কিবোর্ডের মতো *টপ বার*। কনফিগারেশন থাকে হাতের কাছেই।
+* লেআউট দেখার জন্য আলাদা উইন্ডো।
 
-IMPORTANT: ওপেনবাংলা কিবোর্ড ১.৫.১ অথবা পূর্ববর্তী সংস্করণ ইনস্টল করা থাকলে https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Uninstalling-OpenBangla-Keyboard[সেটি প্রথমে আনইনস্টল করে নিন।]
+=== ফোনেটিক লেআউট (অভ্র ফোনেটিক)
 
-আপনার টার্মিনাল ওপেন করুন এবং এই কমান্ডটি রান করুন আপনার bash শেলে। বিঃদ্রঃ শেলটি **BASH** হতে হতে হবে, তাছাড়া স্ক্রিপ্টটি কাজ করবে না।
-```bash
+* অভ্র ফোনেটিক টাইপিং পদ্ধতির সাথে শতভাগ সামঞ্জস্যপূর্ণ।
+* ডিকশনারি সাপোর্ট। কাছাকাছি উচ্চারণের শব্দ সঠিক বানানে সাজেস্ট করে।
+* অটোকারেক্ট। বহুল প্রচলিত ভুল বানান নিজে থেকেই ঠিক করে দেয়।
+* ইংরেজি শব্দের বাংলা রূপ (যেমন "ফেসবুক", "ডাউনলোড") আসল ইংরেজি বানান লিখলেও দেখায়।
+* অটোকারেক্টে নিজের পছন্দের শব্দ যোগ ও সম্পাদনা করা যায়।
+* প্রিভিউ উইন্ডোতে ঠিক কার্সরের নিচে আসল টাইপ করা লেখা দেখা যায়।
+
+=== ফিক্সড লেআউট
+
+* প্রভাত, মুনীর অপ্টিমা, অভ্র ইজি, বর্ণনা ও জাতীয় লেআউট সাথেই আসে।
+* অভ্র কিবোর্ড লেআউট ফাইল ফরম্যাট (৫ম সংস্করণ) সমর্থিত।
+
+=== স্বয়ংক্রিয় টাইপিং সংশোধন (ফিক্সড লেআউটের জন্য)
+
+* স্বয়ংক্রিয় স্বরবর্ণ গঠন।
+* পুরনো রীতির রেফ।
+* পূর্বপ্রচলিত "কার" যুক্ত করার রীতি।
+* চন্দ্রবিন্দুর অবস্থান নিজে থেকে ঠিক হয়ে যায়।
+
+== ইনস্টল করুন
+
+IMPORTANT: ওপেনবাংলা কিবোর্ড ১.৫.১ বা তার আগের সংস্করণ ইনস্টল করা থাকলে link:https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Uninstalling-OpenBangla-Keyboard[আগে সেটি আনইনস্টল করুন]।
+
+=== দ্রুত পদ্ধতি
+
+টার্মিনাল খুলে এই কমান্ডটি চালান।
+
+[source,bash]
+----
 bash -c "$(wget -q https://raw.githubusercontent.com/OpenBangla/OpenBangla-Keyboard/master/tools/install.sh -O -)"
-```
+----
 
-যদি এতে আপনার কাজ না হয় তাহলে দয়া করে একটি https://github.com/OpenBangla/OpenBangla-Keyboard/issues[ইস্যু] তৈরি করুন। এমতাবস্থায় https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Installing-OpenBangla-Keyboard[উইকি] থেকে ডিস্ট্রো-ভেদে ইন্সটল নির্দেশাবলী দেখে নিতে পারেন।
+WARNING: শেল অবশ্যই *BASH* হতে হবে। অন্য শেলে স্ক্রিপ্ট কাজ করবে না।
 
-=== আর্চলিনাক্স ভিত্তিক ডিস্ট্রো
-TIP: আর্চ লিনাক্সে ওপেনবাংলা কীবোর্ড ইনস্টল করার বিষয়ে একটি ভিডিও টিউটোরিয়াল রয়েছে। আপনি এটি https://youtu.be/C8vnR1AY6sA[এখান] থেকে দেখতে পারেন।
+কাজ না হলে link:https://github.com/OpenBangla/OpenBangla-Keyboard/issues[ইস্যু] খুলুন। এর মাঝে link:https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Installing-OpenBangla-Keyboard[উইকিতে] ডিস্ট্রো অনুযায়ী ইনস্টল নির্দেশনা পাবেন।
 
-Arch User Repository(AUR) তে ওপেনবাংলা কিবোর্ডের দুটো প্যাকেজ রয়েছে। `openbangla-keyboard` ব্যবহার করুন যদি আপনি সোর্স থেকে প্যাকেজটি তৈরি এবং ইন্সটল করতে চান। অথবা `openbangla-keyboard-bin` ব্যবহার করুন যদি আপনি বাইনারি প্যাকেজটি ব্যবহার করতে চান যেটি আর্চলিনাক্স ভিত্তিক ডিস্ট্রো গুলোর জন্য প্যাকেজটির মেইন্টেইনার তৈরি করেছেন। আপনি আপনার পছন্দের AUR হেল্পার ব্যবহার করে একটি কম্যান্ডের মাধ্যমেই ইন্সটল করতে পারবেন। দুইটি জনপ্রিয় AUR হেল্পারের জন্য উদাহরণ:
+=== আর্চ-লিনাক্স ও এর ডেরিভেটিভ
 
-==== `openbangla-keyboard`
-* `$ paru -S openbangla-keyboard`
-* `$ yay -S openbangla-keyboard`
+TIP: আর্চ-লিনাক্সে ইনস্টলের একটি link:https://youtu.be/C8vnR1AY6sA[ভিডিও টিউটোরিয়াল] আছে।
 
-==== `openbangla-keyboard-bin`
-* `$ paru -S openbangla-keyboard-bin`
-* `$ yay -S openbangla-keyboard-bin`
+AUR এ ওপেনবাংলা কিবোর্ডের দুটি প্যাকেজ আছে।
 
-অথবা ম্যানুয়ালি ইন্সটল করুন:
-```bash
+[cols="2,3", options="header"]
+|===
+| প্যাকেজ | কখন ব্যবহার করবেন
+
+| `openbangla-keyboard`
+| সোর্স থেকে নিজে বিল্ড করে ইনস্টল করতে চাইলে।
+
+| `openbangla-keyboard-bin`
+| মেইনটেইনারের তৈরি বাইনারি প্যাকেজ ব্যবহার করতে চাইলে।
+|===
+
+পছন্দের যেকোনো AUR হেল্পার দিয়ে এক কমান্ডেই ইনস্টল হয়। যেমন `yay` দিয়ে:
+
+[source,bash]
+----
+yay -S openbangla-keyboard
+yay -S openbangla-keyboard-bin
+----
+
+`pacaur` বা `yaourt` ব্যবহার করলে `yay` এর জায়গায় সেটির নাম বসান।
+
+হেল্পার প্যাকেজ ম্যানেজার ছাড়াই ম্যানুয়ালি ইনস্টল করতে পারেন:
+
+[source,bash]
+----
 sudo pacman -S base-devel git
 git clone https://aur.archlinux.org/openbangla-keyboard.git
 cd openbangla-keyboard
 makepkg -risc
-```
-আর্চলিনাক্স এর জন্য আমরা `.pkg.tar.zst` প্যাকেজও বিতরণ করে থাকি, যেটা আপনি https://github.com/OpenBangla/OpenBangla-Keyboard/releases[রিলিজেস] পেইজ থেকে ডাউনলোড করে ইন্সটল করতে পারবেন আপনার সিস্টেমে নিম্নলিখিত কমান্ডটি রান করে:
-```bash
-$ sudo pacman -U package.pkg.tar.zst
-```
+----
 
-=== অন্যান্য
-এছাড়া আমাদের https://github.com/OpenBangla/OpenBangla-Keyboard/releases[রিলিজ] পাতা থেকে উপযুক্ত প্যাকেজ ডাউনলোড করেও ইনস্টল করতে পারেন।
+আগে থেকে তৈরি করা `.pkg.tar.zst` প্যাকেজও পাওয়া যায়। link:https://github.com/OpenBangla/OpenBangla-Keyboard/releases[রিলিজ পেজ] থেকে নামিয়ে ইনস্টল করুন।
 
-=== শেষ ধাপ
-ওপেনবাংলা কিবোর্ড ইনস্টলের পর আপনার https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Configuring-Environment[ডেস্কটপ এনভায়রনমেন্ট কনফিগার] করার প্রয়োজন হতে পারে।
+[source,bash]
+----
+sudo pacman -U package.pkg.tar.zst
+----
 
-এই প্রক্রিয়া কাজ না করলে দয়া করে একটি https://github.com/OpenBangla/OpenBangla-Keyboard/issues[গিটহাব ইস্যু] তৈরি করুন।
+=== অন্যান্য ডিস্ট্রো
 
+link:https://github.com/OpenBangla/OpenBangla-Keyboard/releases[রিলিজ পেজ] থেকে নিজের সিস্টেমের উপযুক্ত প্যাকেজ নামিয়ে ইনস্টল করুন।
+
+=== ইনস্টলের পরে
+
+ডেস্কটপ এনভায়রনমেন্ট অনুযায়ী link:https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Configuring-Environment[কিছু কনফিগারেশন] করতে হতে পারে।
+
+এরপরও সমস্যা হলে link:https://github.com/OpenBangla/OpenBangla-Keyboard/issues[গিটহাব ইস্যু] খুলুন, এবং আমাদের জানান।
 
 == কমিউনিটি
-https://github.com/OpenBangla/OpenBangla-Keyboard/discussions[গিটহাব ডিসকাসন্স] এবং https://www.facebook.com/openbanglakeyboard[ফেসবুকে] আমাদের সাথে আলাপ করতে পারেন।
 
-== কম্পাইল
+আলোচনা ও সাহায্যের জন্য:
 
-ওপেনবাংলা কিবোর্ড কম্পাইল তথা সোর্সকোড থেকে বিল্ড করার জন্য বর্তমানে নিম্নোলিখিত ডিপেন্ডেসিগুলো প্রয়োজন:
+* link:https://github.com/OpenBangla/OpenBangla-Keyboard/discussions[গিটহাব ডিসকাশনস]
+* link:https://www.facebook.com/openbanglakeyboard[ফেসবুক পেজ]
 
-* GNU GCC 8 (or later) or Clang 7 (or later) compiler
-* Rust 1.34.0 or later
-* GNU Make or Ninja
-* CMake
-* Qt 5.15 or later
-* iBus development library
-* Zstandard compression library (zstd)
+== সোর্স থেকে বিল্ড করুন
 
-=== উবুন্টু এবং ডেবিয়ান ভিত্তিক
-উবুন্টু/ডেবিয়ান ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
-```bash
+=== প্রয়োজনীয় ডিপেন্ডেন্সি
+
+[cols="2,3", options="header"]
+|===
+| ডিপেন্ডেন্সি | সংস্করণ
+
+| GNU GCC, G++ অথবা Clang
+| যেকোনো
+
+| Rust
+| ১.৩৪.০ বা নতুন
+
+| GNU Make অথবা Ninja
+| যেকোনো
+
+| CMake
+| যেকোনো
+
+| Qt
+| ৫.৫ বা নতুন
+
+| iBus ডেভেলপমেন্ট লাইব্রেরি
+| যেকোনো
+
+| Zstandard (zstd) কমপ্রেশন লাইব্রেরি
+| যেকোনো
+|===
+
+=== ডিস্ট্রো অনুযায়ী ডিপেন্ডেন্সি ইনস্টল
+
+==== উবুন্টু ও ডেবিয়ান ভিত্তিক
+
+[source,bash]
+----
 sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qtbase5-dev qtbase5-dev-tools libzstd-dev
-```
+----
 
-=== ফেদোরা
-ফেদোরাতে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
-```bash
+==== ফেডোরা
+
+[source,bash]
+----
 sudo dnf install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel ibus-devel libzstd-devel
-```
+----
 
-=== আর্চলিনাক্স ভিত্তিক
-আর্চলিনাক্স ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
-```bash
+==== আর্চ-লিনাক্স ভিত্তিক
+
+[source,bash]
+----
 sudo pacman -S base-devel rust cmake qt5-base libibus zstd
-```
+----
 
-=== ওপেনসুস ভিত্তিক
-ওপেনসুস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
-```bash
+==== ওপেনসুস ভিত্তিক
+
+[source,bash]
+----
 sudo zypper install libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
-```
+----
 
-=== সোলাস
-সোলাস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
-```bash
+==== সোলাস
+
+[source,bash]
+----
 sudo eopkg install -c system.devel rust qt5-base-devel ibus-devel zstd-devel git cargo
-```
+----
 
-=== শেষ ধাপ
-বিল্ড ডিপেন্ডেন্সিগুলো ইনস্টলের পর ওপেনবাংলা কিবোর্ডের সোর্স কোড রিপজিটরিটি ক্লোন করুন এবং ক্লোন করা ডিরেক্টরিতে প্রবেশ করুন:
-```bash
+=== বিল্ড ও ইনস্টল
+
+ডিপেন্ডেন্সি ইনস্টল হয়ে গেলে সোর্স কোড ক্লোন করে ফোল্ডারে ঢুকুন।
+
+[source,bash]
+----
 git clone --recursive https://github.com/OpenBangla/OpenBangla-Keyboard.git
 cd OpenBangla-Keyboard
-```
+----
 
-এরপর বিল্ড কমান্ডগুলো চালান:
-```bash
+এরপর বিল্ড করে ইনস্টল করুন।
+
+[source,bash]
+----
 mkdir build && cd build
 cmake ..
 make
 sudo make install
-```
+----
 
+== কৃতজ্ঞতা স্বীকার
 
-== ঋণস্বীকার
- * মেহেদী হাসান খান, অভ্র কিবোর্ডের ডেভলপের জন্য।
- * রীফাত নবী, অভ্র ফোনেটিক জাভাস্ক্রিপ্টে স্থানান্তর করার জন্য।
- * https://github.com/sarim[সারিম খান], আইবাস-অভ্র ডেভলপের জন্য।
- * https://github.com/dec32[Dec_32], https://github.com/dec32/Ajemi[Ajemi] প্রোজেক্ট ডেভলপের জন্য।
- * https://github.com/saaiful[সাইফুল ইসলাম], আইকনের জন্য।
- * https://material.io/resources/icons[Material Design Icons].
- * https://github.com/alex-spataru/QSimpleUpdater[QSimpleUpdater], হালনাগাদকরণ লাইব্রেরির জন্য।
-
+* মেহেদী হাসান খান, অভ্র কিবোর্ড তৈরি ও রক্ষণাবেক্ষণের জন্য।
+* রীফাত নবী, অভ্র ফোনেটিক জাভাস্ক্রিপ্টে রূপান্তরের জন্য।
+* link:https://github.com/sarim[সারিম খান], আইবাস-অভ্র লেখার জন্য।
+* link:https://github.com/saaiful[সাইফুল ইসলাম], আইকনের জন্য।
+* link:https://material.io/resources/icons[Material Design Icons]।
+* link:https://github.com/alex-spataru/QSimpleUpdater[QSimpleUpdater], আপডেট মেকানিজমের জন্য।
 
 == লাইসেন্স
-এই প্রজেক্টটি https://opensource.org/licenses/GPL-3.0[জিপিএল ৩] লাইসেন্সের অধীন।
 
-https://github.com/mominul[মোহাম্মদ মোমিনুল হক] এবং https://github.com/OpenBangla/OpenBangla-Keyboard/graphs/contributors[✨ অবদানকারীদের ✨] {nbsp} ❤️ {nbsp} দিয়ে তৈরি!
+এই প্রজেক্ট link:https://opensource.org/licenses/GPL-3.0[জিপিএল ৩] লাইসেন্সের নিয়মের অধীনে প্রকাশিত।
+
+তৈরি করেছেন link:https://github.com/mominul[মোহাম্মদ মোমিনুল হক] এবং link:https://github.com/OpenBangla/OpenBangla-Keyboard/graphs/contributors[অন্যান্য অংশগ্রহণকারীরা]।
