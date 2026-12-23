@@ -289,11 +289,17 @@ public:
     case FcitxKey_Down:
     case FcitxKey_Tab:
       if (riti_context_ongoing_input_session(ctx)) {
-        if (engine_->candidateWinHorizontal() && engine_->suggestion() &&
+        const bool horizontal = engine_->candidateWinHorizontal();
+        const auto sym = key.sym();
+        const bool navKey = sym == FcitxKey_Tab ||
+            (horizontal ? (sym == FcitxKey_Left || sym == FcitxKey_Right)
+                        : (sym == FcitxKey_Up || sym == FcitxKey_Down));
+
+        if (navKey && engine_->suggestion() &&
             !riti_suggestion_is_lonely(engine_->suggestion()) &&
             candidateList && candidateList->toCursorMovable()) {
-          if (key.sym() == FcitxKey_Right || key.sym() == FcitxKey_Tab ||
-              key.sym() == FcitxKey_Down) {
+          if (sym == FcitxKey_Right || sym == FcitxKey_Tab ||
+              sym == FcitxKey_Down) {
             candidateList->toCursorMovable()->nextCandidate();
           } else {
             candidateList->toCursorMovable()->prevCandidate();
