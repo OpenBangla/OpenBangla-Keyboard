@@ -11,7 +11,7 @@ add_definitions(-DPROJECT_VERSION="${PROJECT_VERSION}")
 ## Set Compiler Standard
 set(CMAKE_CXX_STANDARD 11)
 
-enable_language(Rust)
+find_package(Rust REQUIRED)
 include(CMakeCargo)
 
 find_package(Qt5 COMPONENTS Widgets Network REQUIRED)
