@@ -27,7 +27,10 @@ Cargo Git dependency.
 
 1. Replace the C++ engine and Qt frontend with Rust implementations.
 2. Provide a root Cargo package that supports `cargo build`, `cargo test`, and
-   `cargo install --path .` on Linux.
+   `cargo install --path .` on Linux. Cargo will install the two applications
+   and a companion `openbangla-keyboard-install` helper. Running that helper
+   completes a usable installation by installing the data files, iBus component
+   XML, desktop file, and icons, using elevated privileges when required.
 3. Use `riti` directly through Cargo, without compiling the C++ submodule or
    linking its C ABI.
 4. Preserve the existing user-facing features: Avro Phonetic, fixed layouts,
@@ -58,6 +61,8 @@ Cargo Git dependency.
 - Commit `Cargo.lock` and use locked builds in CI and releases.
 - Preserve existing settings keys and XDG data locations so users do not lose
   layouts, autocorrect entries, or candidate selections.
+- Preserve the legacy migration from `~/.OpenBangla-Keyboard`, including old
+  layout conversion and the existing completion setting.
 - Keep the existing distro package artifacts and release workflow inputs.
 
 ## Approaches
@@ -79,7 +84,7 @@ GUI and settings migration unresolved.
 Replace both applications with Rust binaries and use Cargo as the primary build.
 This gives one implementation and one dependency system, but requires careful
 feature-by-feature migration and compatibility testing. CMake/CPack may remain
-temporarily as packaging helpers; they must not compile C++ code.
+as packaging helpers; they must not compile C++ code.
 
 ## Proposed architecture
 
@@ -90,6 +95,8 @@ installation works directly from the repository:
   state.
 - `src/bin/ibus-openbangla.rs`: the iBus executable.
 - `src/bin/openbangla-gui.rs`: the desktop frontend executable.
+- `src/bin/openbangla-keyboard-install.rs`: the companion installation helper.
+- `src/install.rs`: data, iBus XML, desktop file, and icon installation logic.
 - `src/ibus/`: a small, audited FFI layer for the system iBus/GLib libraries,
   with safe Rust wrappers around callbacks and key events.
 - `src/ui/`: GTK-based frontend code.
@@ -127,15 +134,18 @@ tested change rather than an invisible part of the rewrite.
 
 1. Add the Cargo package, lockfile, and Rust tests.
 2. Build both binaries with `cargo build --release --locked`.
-3. Keep the existing data installation layout and binary names.
+3. Keep the existing data installation layout and binary names. The companion
+   installer will reproduce the current data installation for Cargo users;
+   CPack will use the same installation logic or an equivalent manifest.
 4. Adapt CI to run formatting, tests, and a locked release build.
 5. Adapt `tools/build.sh` and the release matrix to use the same Cargo build,
    then create DEB/RPM/Arch packages with the existing package metadata.
 6. Remove C++ compilation and the `riti` submodule only after Cargo builds and
-   package parity are confirmed. CMake may remain only for packaging during the
-   transition; the final build must not require a C++ compiler.
-7. Document Cargo installation and the system libraries needed for iBus and the
-   selected GUI toolkit in both README files.
+   package parity are confirmed. CMake/CPack may remain for packaging; the final
+   build must not require a C++ compiler.
+7. Document the two-step Cargo installation (`cargo install --path .`, then
+   `openbangla-keyboard-install`) and the system libraries needed for iBus and
+   the selected GUI toolkit in both README files.
 
 ## Verification and delivery
 
@@ -149,10 +159,14 @@ tested change rather than an invisible part of the rewrite.
 - Keep changes scoped to the rewrite and do not perform branch or remote
   operations without explicit instruction.
 
-## Decisions to confirm during design review
+## Resolved design decisions
 
-- Whether GTK 3 is acceptable for the Rust frontend.
-- Whether temporary CMake/CPack packaging is acceptable while Cargo becomes the
-  primary build.
-- Whether the current `riti` master revision has sufficient behavioral parity,
-  or whether a separate `riti` change is needed to support the older data/API.
+- Use GTK 3 through Rust bindings for the frontend.
+- Use the current `riti` master revision through Cargo and lock its revision;
+  test compatibility before removing the old submodule.
+- Preserve migration from `~/.OpenBangla-Keyboard`, including old layout
+  conversion and autocorrect/candidate-selection files.
+- Use a companion `openbangla-keyboard-install` helper to complete Cargo
+  installations with data and desktop integration files.
+- Retain CMake/CPack for packaging only; no C++ compilation is allowed in the
+  final build.
