@@ -1,0 +1,10 @@
+[package]
+name = "openbangla-keyboard"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-or-later"
+description = "Bengali input method for Linux and iBus"
+
+[dependencies]
+riti = { git = "https://github.com/OpenBangla/riti", branch = "master" }
