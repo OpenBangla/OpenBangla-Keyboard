@@ -96,7 +96,9 @@ installation works directly from the repository:
 - `src/bin/ibus-openbangla.rs`: the iBus executable.
 - `src/bin/openbangla-gui.rs`: the desktop frontend executable.
 - `src/bin/openbangla-keyboard-install.rs`: the companion installation helper.
-- `src/install.rs`: data, iBus XML, desktop file, and icon installation logic.
+- `src/install.rs`: data, iBus XML, desktop file, and icon installation logic;
+  embed the data files and templates with `include_bytes!`/`include_str!` so the
+  installed helper does not need the source checkout.
 - `src/ibus/`: a small, audited FFI layer for the system iBus/GLib libraries,
   with safe Rust wrappers around callbacks and key events.
 - `src/ui/`: GTK-based frontend code.
