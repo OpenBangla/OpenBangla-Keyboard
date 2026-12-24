@@ -104,8 +104,9 @@ installation works directly from the repository:
 - `src/ui/`: GTK-based frontend code.
 - `tests/`: unit and integration tests for pure logic and compatibility.
 
-The Rust engine will call `riti`’s public Rust API (`Config`, `RitiContext`, and
-`Suggestion`) rather than its generated C header. The iBus adapter will own key
+The Rust engine will call `riti`’s public Rust API (`riti::config::Config`,
+`riti::context::RitiContext`, and `riti::suggestion::Suggestion`) rather than its
+generated C header. The iBus adapter will own key
 mapping, modifier handling, preedit/candidate updates, commit/reset behavior,
 and session lifecycle. Pure key-mapping and state-transition logic will be
 separate from FFI so it can be tested without a running desktop.

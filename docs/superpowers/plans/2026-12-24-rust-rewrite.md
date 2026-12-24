@@ -41,7 +41,7 @@
 - `Paths::ensure_user_dirs() -> io::Result<()>`
 - `Settings::load() -> Settings`
 - `Settings::save(&self) -> Result<(), SettingsError>`
-- `Settings::to_riti_config(&self) -> Result<riti::Config, ConfigError>`
+- `Settings::to_riti_config(&self) -> Result<riti::config::Config, ConfigError>`
 
 - [ ] **Step 1: Create a minimal `Cargo.toml` with the `riti` Git dependency and write failing path and settings tests.** Cover `XDG_DATA_HOME`, `HOME` fallback, default layout `Avro Phonetic`, and existing QSettings keys.
 - [ ] **Step 2: Run `cargo test`.** Expected: FAIL because the modules do not exist.
@@ -77,7 +77,7 @@
 **Interfaces:**
 - `map_key(keyval: u32) -> Option<u16>`
 - `map_modifiers(state: u32, alt_gr: bool) -> Modifiers`
-- `Engine::new(config: riti::Config) -> Engine`
+- `Engine::new(config: riti::config::Config) -> Engine`
 - `Engine::handle_key(&mut self, keyval: u32, state: u32) -> KeyAction`
 - `Engine::commit(&mut self) -> Option<String>`
 - `Engine::reset(&mut self)`
