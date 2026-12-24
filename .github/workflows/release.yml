@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        container: [ "ubuntu:26.04", "debian:12", "debian:13", "fedora:45", "archlinux:latest" ]
+        container: [ "ubuntu:26.04", "debian:12", "debian:13", "fedora:45" ]
         # this list should be updated from time to time by consulting these pages:
         # https://releases.ubuntu.com/
         # https://wiki.debian.org/DebianReleases#Production_Releases
