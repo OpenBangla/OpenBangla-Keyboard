@@ -356,7 +356,24 @@ class OpenBanglaIMKInputController: IMKInputController {
         candidatePanel.update(candidates: self._candidates,
                               highlighted: Int(self._selectedCandidateIndex),
                               vertical: !settings.candidateWinHorizontal,
-                              caretRect: caretRect(client))
+                              caretRect: caretRect(client),
+                              appearance: clientAppearance(client))
+    }
+
+    /// The client view's appearance (its light/dark mode). Not part of the public IMKTextInput protocol,
+    /// but IMK's client proxy (_IPMDServerClientWrapper*) implements it and
+    /// fetches the NSAppearance from the client over XPC (cached per session).
+    private func clientAppearance(_ client: Any) -> NSAppearance? {
+        let object = client as AnyObject
+        for name in ["viewEffectiveAppearance", "windowEffectiveAppearance"] {
+            let selector = NSSelectorFromString(name)
+            guard object.responds(to: selector),
+                  let appearance = object.perform(selector)?.takeUnretainedValue() as? NSAppearance
+            else { continue }
+            openbanglaLog(logLevel: .VERBOSE, "client appearance (\(name)): \(appearance.name.rawValue) \(appearance)")
+            return appearance
+        }
+        return nil
     }
 
     // update mark/candidates for the current transliteration

@@ -12,7 +12,7 @@
 import AppKit
 
 final class CandidatePanel: NSPanel {
-    private enum Style {
+    enum Style {
         static let cornerRadius: CGFloat = 8
         /// Gap between the caret line and the panel.
         static let caretGap: CGFloat = 4
@@ -25,6 +25,7 @@ final class CandidatePanel: NSPanel {
     weak var inputController: OpenBanglaIMKInputController?
 
     private var caretRect: NSRect = .zero
+    private var clientAppearance: NSAppearance?
 
     init() {
         super.init(contentRect: .zero,
@@ -64,7 +65,10 @@ final class CandidatePanel: NSPanel {
     /// Refresh the candidates and show the panel.
     /// - Parameter caretRect: caret line rect in screen coordinates. When nil the
     ///   panel keeps its current position.
-    func update(candidates: [String], highlighted: Int, vertical: Bool, caretRect: NSRect?) {
+    /// - Parameter appearance: the client's appearance (light/dark); nil falls
+    ///   back to our own app's appearance.
+    func update(candidates: [String], highlighted: Int, vertical: Bool,
+                caretRect: NSRect?, appearance: NSAppearance? = nil) {
         guard !candidates.isEmpty else {
             hide()
             return
@@ -78,6 +82,7 @@ final class CandidatePanel: NSPanel {
         if let rect = caretRect {
             self.caretRect = rect
         }
+        clientAppearance = appearance
         layoutAndShow()
     }
 
@@ -95,7 +100,8 @@ final class CandidatePanel: NSPanel {
     // MARK: - Layout
 
     private func layoutAndShow() {
-        appearance = NSApp.effectiveAppearance
+        // Follow the client window's light/dark mode.
+        appearance = clientAppearance ?? NSApp.effectiveAppearance
 
         let size = candidateView.layoutItems()
         place(size: size)
@@ -116,7 +122,7 @@ final class CandidatePanel: NSPanel {
         var rect = NSRect(origin: .zero, size: size)
 
         // Align the first candidate's text with the caret.
-        rect.origin.x = caretRect.minX - CandidateView.Style.inset - CandidateView.Style.itemPadding
+        rect.origin.x = caretRect.minX - CandidateView.Style.inset - CandidateView.Style.leadingPadding
         rect.origin.y = caretRect.minY - Style.caretGap - size.height
 
         if rect.minY < screenRect.minY {
@@ -158,17 +164,21 @@ final class CandidatePanel: NSPanel {
 
 private final class CandidateView: NSView {
     enum Style {
-        /// Space between the panel edge and the item pills.
-        static let inset: CGFloat = 4
-        /// Horizontal padding inside each item pill.
-        static let itemPadding: CGFloat = 8
-        /// Vertical padding inside each item pill.
-        static let itemVPadding: CGFloat = 3
+        /// Space between the panel edge and the items (flush, like Apple's panel).
+        static let inset: CGFloat = 0
+        /// Item padding, measured from Apple's Bangla – Transliteration panel.
+        /// The text sits high: there is more room below it than above.
+        static let leadingPadding: CGFloat = 6
+        static let trailingPadding: CGFloat = 8
+        static let topPadding: CGFloat = 7
+        static let bottomPadding: CGFloat = 10
         /// Gap between adjacent items.
-        static let itemGap: CGFloat = 2
-        static let pillRadius: CGFloat = 5
+        static let itemGap: CGFloat = 0
         static let minItemWidth: CGFloat = 28
         static let font = NSFont.systemFont(ofSize: 16)
+        /// The small index number before each candidate.
+        static let labelFont = NSFont.systemFont(ofSize: 9)
+        static let labelGap: CGFloat = 6
     }
 
     var candidates: [String] = []
@@ -181,6 +191,9 @@ private final class CandidateView: NSView {
 
     private var itemRects: [NSRect] = []
     private var textSizes: [NSSize] = []
+    private var labelSizes: [NSSize] = []
+    /// Width of the label column; the widest label in vertical layout.
+    private var labelColumnWidths: [CGFloat] = []
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
@@ -189,22 +202,21 @@ private final class CandidateView: NSView {
 
     /// Compute item rects and return the size of the whole panel.
     func layoutItems() -> NSSize {
-        textSizes = candidates.map { candidate in
-            let rect = attributed(candidate, color: .labelColor)
-                .boundingRect(with: NSSize(width: CGFloat.greatestFiniteMagnitude,
-                                           height: CGFloat.greatestFiniteMagnitude),
-                              options: [.usesLineFragmentOrigin, .usesFontLeading])
-            return NSSize(width: ceil(rect.width), height: ceil(rect.height))
-        }
+        textSizes = candidates.map { measure(attributed($0, color: .labelColor)) }
+        labelSizes = candidates.indices.map { measure(label($0, color: .secondaryLabelColor)) }
 
         let lineHeight = ceil(Style.font.ascender - Style.font.descender + Style.font.leading)
         let textHeight = max(lineHeight, textSizes.map { $0.height }.max() ?? 0)
-        let itemHeight = textHeight + Style.itemVPadding * 2
+        let itemHeight = textHeight + Style.topPadding + Style.bottomPadding
 
         itemRects = []
         if vertical {
+            // One label column for all rows so the candidates line up.
+            let column = labelSizes.map { $0.width }.max() ?? 0
+            labelColumnWidths = Array(repeating: column, count: candidates.count)
             let itemWidth = max(Style.minItemWidth,
-                                (textSizes.map { $0.width }.max() ?? 0) + Style.itemPadding * 2)
+                                Style.leadingPadding + Style.trailingPadding + column + Style.labelGap
+                                    + (textSizes.map { $0.width }.max() ?? 0))
             var y = Style.inset
             for _ in candidates {
                 itemRects.append(NSRect(x: Style.inset, y: y, width: itemWidth, height: itemHeight))
@@ -213,9 +225,11 @@ private final class CandidateView: NSView {
             return NSSize(width: itemWidth + Style.inset * 2,
                           height: y - Style.itemGap + Style.inset)
         } else {
+            labelColumnWidths = labelSizes.map { $0.width }
             var x = Style.inset
-            for size in textSizes {
-                let width = max(Style.minItemWidth, size.width + Style.itemPadding * 2)
+            for (i, size) in textSizes.enumerated() {
+                let width = max(Style.minItemWidth,
+                                Style.leadingPadding + Style.trailingPadding + labelColumnWidths[i] + Style.labelGap + size.width)
                 itemRects.append(NSRect(x: x, y: Style.inset, width: width, height: itemHeight))
                 x += width + Style.itemGap
             }
@@ -225,26 +239,56 @@ private final class CandidateView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // The background's mask doesn't apply to this view, so clip to the same
+        // rounded shape or a highlighted first/last item squares off the corner.
+        NSBezierPath(roundedRect: bounds,
+                     xRadius: CandidatePanel.Style.cornerRadius,
+                     yRadius: CandidatePanel.Style.cornerRadius).addClip()
         for (i, candidate) in candidates.enumerated() where i < itemRects.count {
             let rect = itemRects[i]
             var textColor = NSColor.labelColor
+            var labelColor = NSColor.secondaryLabelColor
 
+            // Full-bleed highlight; the panel's rounded mask clips the outer corners.
             if i == highlighted {
                 NSColor.selectedContentBackgroundColor.setFill()
-                NSBezierPath(roundedRect: rect, xRadius: Style.pillRadius, yRadius: Style.pillRadius).fill()
+                rect.fill()
                 textColor = .alternateSelectedControlTextColor
+                labelColor = .alternateSelectedControlTextColor
             } else if i == hovered {
                 NSColor.quaternaryLabelColor.setFill()
-                NSBezierPath(roundedRect: rect, xRadius: Style.pillRadius, yRadius: Style.pillRadius).fill()
+                rect.fill()
             }
 
-            let size = textSizes[i]
-            let origin = NSPoint(x: rect.minX + (rect.width - size.width) / 2,
-                                 y: rect.minY + (rect.height - size.height) / 2)
+            let textSize = textSizes[i]
+            let textOrigin = NSPoint(x: rect.minX + Style.leadingPadding + labelColumnWidths[i] + Style.labelGap,
+                                     y: rect.minY + Style.topPadding)
             attributed(candidate, color: textColor)
-                .draw(with: NSRect(origin: origin, size: size),
+                .draw(with: NSRect(origin: textOrigin, size: textSize),
+                      options: [.usesLineFragmentOrigin, .usesFontLeading])
+
+            // Vertically centred in the item, like Apple's panel (measured: the
+            // number's centre is the panel's centre; the text sits higher).
+            let labelSize = labelSizes[i]
+            let label = self.label(i, color: labelColor)
+            let labelOrigin = NSPoint(x: rect.minX + Style.leadingPadding,
+                                      y: rect.minY + (rect.height - labelSize.height) / 2)
+            label
+                .draw(with: NSRect(origin: labelOrigin, size: labelSize),
                       options: [.usesLineFragmentOrigin, .usesFontLeading])
         }
+    }
+
+    private func measure(_ string: NSAttributedString) -> NSSize {
+        let rect = string.boundingRect(with: NSSize(width: CGFloat.greatestFiniteMagnitude,
+                                                    height: CGFloat.greatestFiniteMagnitude),
+                                       options: [.usesLineFragmentOrigin, .usesFontLeading])
+        return NSSize(width: ceil(rect.width), height: ceil(rect.height))
+    }
+
+    private func label(_ index: Int, color: NSColor) -> NSAttributedString {
+        NSAttributedString(string: "\(index + 1)",
+                           attributes: [.font: Style.labelFont, .foregroundColor: color])
     }
 
     private func attributed(_ text: String, color: NSColor) -> NSAttributedString {
