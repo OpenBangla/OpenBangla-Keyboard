@@ -207,11 +207,11 @@ class OpenBanglaIMKInputController: IMKInputController {
         }
     }
 
-    // move the candidate selection by `delta`, without wrapping around
+    // move the candidate selection by `delta`, wrapping around
     private func moveSelection(by delta: Int) {
         guard !self._candidates.isEmpty, let suggestion = self._ritiSuggestion else { return }
-        let target = Int(self._selectedCandidateIndex) + delta
-        guard target >= 0 && target < self._candidates.count else { return }
+        let count = self._candidates.count
+        let target = ((Int(self._selectedCandidateIndex) + delta) % count + count) % count
 
         self._selectedCandidateIndex = UInt(target)
         self._composedString = suggestion.preEditText(at: self._selectedCandidateIndex)
@@ -490,19 +490,30 @@ class OpenBanglaIMKInputController: IMKInputController {
         
 
         if riti.hasOngoingInputSession {
-            // navigate the candidate panel
-            if !self._candidates.isEmpty && (char == toChar(NSUpArrowFunctionKey) ||
-               char == toChar(NSDownArrowFunctionKey) ||
-               char == toChar(NSRightArrowFunctionKey) ||
-               char == toChar(NSLeftArrowFunctionKey)) {
-                openbanglaLog(logLevel: .VERBOSE, "Navigating the candidate panel - char: '\(char)'")
-                switch char {
-                case toChar(NSUpArrowFunctionKey), toChar(NSLeftArrowFunctionKey):
-                    moveSelection(by: -1)
-                default:
-                    moveSelection(by: 1)
+            // Arrow and Tab keys, as in the ibus engine: they move the selection
+            // only while the candidate panel is shown, and the arrows only along
+            // the panel's axis. Otherwise commit and let the app handle the key.
+            let horizontal = settings.candidateWinHorizontal
+            var step: Int? = nil
+            var navigates = false
+            switch char {
+            case toChar(NSLeftArrowFunctionKey):  step = -1; navigates = horizontal
+            case toChar(NSRightArrowFunctionKey): step = 1;  navigates = horizontal
+            case toChar(NSUpArrowFunctionKey):    step = -1; navigates = !horizontal
+            case toChar(NSDownArrowFunctionKey):  step = 1;  navigates = !horizontal
+            case "\t":                            step = 1;  navigates = true
+            default: break
+            }
+
+            if let step = step {
+                let hasCandidates = self._ritiSuggestion?.isLonely == false && !self._candidates.isEmpty
+                if navigates && hasCandidates {
+                    openbanglaLog(logLevel: .VERBOSE, "Navigating the candidate panel - char: '\(char)'")
+                    moveSelection(by: step)
+                    return true
                 }
-                return true
+                commitComposition(sender)
+                return false
 
             // backspace is straightforward
             } else if char == toChar(NSBackspaceCharacter) {
