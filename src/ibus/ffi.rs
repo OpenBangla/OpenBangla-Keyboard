@@ -25,6 +25,10 @@ use std::{
     os::raw::{c_char, c_int, c_uint, c_ulong, c_void},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null_mut,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use riti::config::Config;
@@ -84,6 +88,7 @@ extern "C" {
     fn ibus_init();
     fn ibus_main();
     fn ibus_quit();
+    fn ibus_object_destroy(object: *mut c_void);
 
     fn ibus_bus_new() -> *mut IBusBus;
     fn ibus_bus_get_connection(bus: *mut IBusBus) -> *mut GDBusConnection;
@@ -117,7 +122,7 @@ extern "C" {
         text: *mut IBusText,
         visible: c_int,
     );
-    fn ibus_engine_update_lookup_table_fast(
+    fn ibus_engine_update_lookup_table(
         engine: *mut IBusEngine,
         table: *mut IBusLookupTable,
         visible: c_int,
@@ -135,9 +140,6 @@ extern "C" {
     fn ibus_lookup_table_clear(table: *mut IBusLookupTable);
     fn ibus_lookup_table_append_candidate(table: *mut IBusLookupTable, text: *mut IBusText);
     fn ibus_lookup_table_set_cursor_pos(table: *mut IBusLookupTable, cursor_pos: c_uint);
-    fn ibus_lookup_table_get_cursor_pos(table: *mut IBusLookupTable) -> c_uint;
-    fn ibus_lookup_table_get_page_size(table: *mut IBusLookupTable) -> c_uint;
-    fn ibus_lookup_table_get_number_of_candidates(table: *mut IBusLookupTable) -> c_uint;
     fn ibus_lookup_table_set_orientation(table: *mut IBusLookupTable, orientation: c_int);
 
     fn ibus_text_new_from_string(text: *const c_char) -> *mut IBusText;
@@ -191,45 +193,19 @@ extern "C" {
 
 #[link(name = "glib-2.0")]
 extern "C" {
-    fn g_idle_add(priority: c_int, function: *const c_void, data: *mut c_void) -> c_uint;
+    fn g_idle_add_full(
+        priority: c_int,
+        function: *const c_void,
+        data: *mut c_void,
+        notify: *const c_void,
+    ) -> c_uint;
     fn g_source_remove(source_id: c_uint) -> c_int;
 }
 
-/// Translate a click index from the table emitted by the fast iBus update to
-/// an index in the original, complete suggestion list.
-fn original_candidate_index(
-    click_index: usize,
-    cursor_pos: usize,
-    page_size: usize,
-    candidate_count: usize,
-) -> Option<usize> {
-    if page_size == 0 || candidate_count == 0 || cursor_pos >= candidate_count {
-        return None;
-    }
-
-    // ibus_engine_update_lookup_table_fast sends the complete table when it
-    // has fewer than four pages. In that case click indices are already
-    // absolute indices into the original suggestion list.
-    if candidate_count < page_size.saturating_mul(4) {
-        return if click_index < candidate_count {
-            Some(click_index)
-        } else {
-            None
-        };
-    }
-
-    // The fast path sends the previous, current, and next pages. When the
-    // cursor is beyond the first page, the previous page is included, so the
-    // rebased table starts one page before the cursor's current page.
-    let current_page_begin = (cursor_pos / page_size).checked_mul(page_size)?;
-    let table_begin = if cursor_pos >= page_size {
-        current_page_begin.checked_sub(page_size)?
-    } else {
-        current_page_begin
-    };
-    let original = table_begin.checked_add(click_index)?;
-    if original < candidate_count {
-        Some(original)
+/// Validate an absolute click index for the complete table sent to iBus.
+fn absolute_candidate_index(click_index: usize, candidate_count: usize) -> Option<usize> {
+    if click_index < candidate_count {
+        Some(click_index)
     } else {
         None
     }
@@ -267,6 +243,12 @@ impl<T> SessionStore<T> {
         self.sessions.len()
     }
 
+    fn contains(&self, ptr: *const T) -> bool {
+        self.sessions
+            .iter()
+            .any(|session| std::ptr::eq(&**session, ptr))
+    }
+
     fn clear(&mut self) {
         self.sessions.clear();
     }
@@ -275,6 +257,7 @@ impl<T> SessionStore<T> {
 struct Runtime {
     config: Config,
     settings: Settings,
+    alive: Arc<AtomicBool>,
     bus: *mut IBusBus,
     factory: *mut IBusFactory,
     sessions: SessionStore<EngineSession>,
@@ -287,11 +270,18 @@ struct EngineSession {
     ibus_engine: *mut IBusEngine,
     table: *mut IBusLookupTable,
     runtime: *mut Runtime,
+    runtime_alive: Arc<AtomicBool>,
     destroyed: bool,
     destroy_source: c_uint,
     // iBus duplicates the path, but retaining it also covers implementations
     // which retain the pointer for the lifetime of the engine object.
     _object_path: CString,
+}
+
+struct DestroyRequest {
+    runtime: *mut Runtime,
+    runtime_alive: Arc<AtomicBool>,
+    session: *mut EngineSession,
 }
 
 impl EngineSession {
@@ -302,6 +292,7 @@ impl EngineSession {
         table: *mut IBusLookupTable,
         object_path: CString,
         runtime: *mut Runtime,
+        runtime_alive: Arc<AtomicBool>,
     ) -> Self {
         let mut engine = Engine::new(config);
         engine.set_candidate_horizontal(settings.candidate_win_horizontal);
@@ -312,6 +303,7 @@ impl EngineSession {
             ibus_engine,
             table,
             runtime,
+            runtime_alive,
             destroyed: false,
             destroy_source: 0,
             _object_path: object_path,
@@ -425,7 +417,7 @@ impl EngineSession {
                 }
             }
             ibus_lookup_table_set_cursor_pos(self.table, selected as c_uint);
-            ibus_engine_update_lookup_table_fast(self.ibus_engine, self.table, TRUE);
+            ibus_engine_update_lookup_table(self.ibus_engine, self.table, TRUE);
         }
     }
 
@@ -507,19 +499,10 @@ impl EngineSession {
         if self.destroyed || self.table.is_null() {
             return;
         }
-        let (cursor_pos, page_size, candidate_count) = unsafe {
-            (
-                ibus_lookup_table_get_cursor_pos(self.table) as usize,
-                ibus_lookup_table_get_page_size(self.table) as usize,
-                ibus_lookup_table_get_number_of_candidates(self.table) as usize,
-            )
-        };
-        let original = match original_candidate_index(
-            index as usize,
-            cursor_pos,
-            page_size,
-            candidate_count,
-        ) {
+        // The adapter sends the complete lookup table, so iBus click indices
+        // are absolute indices into Engine's suggestion list.
+        let candidate_count = self.engine.suggestions().len();
+        let original = match absolute_candidate_index(index as usize, candidate_count) {
             Some(original) => original,
             None => return,
         };
@@ -542,6 +525,14 @@ impl Drop for EngineSession {
                 self.ibus_engine,
                 self as *mut EngineSession as *mut c_void,
             );
+            unsafe {
+                ibus_object_destroy(self.ibus_engine as *mut c_void);
+            }
+        }
+        if !self.table.is_null() {
+            unsafe {
+                ibus_object_destroy(self.table as *mut c_void);
+            }
         }
         unsafe {
             if !self.table.is_null() {
@@ -561,6 +552,9 @@ struct ComponentGuard(*mut IBusComponent);
 impl Drop for ComponentGuard {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            unsafe {
+                ibus_object_destroy(self.0 as *mut c_void);
+            }
             unsafe {
                 g_object_unref(self.0 as *mut c_void);
             }
@@ -608,6 +602,14 @@ unsafe fn runtime_from_ptr<'a>(ptr: *mut c_void) -> Option<&'a mut Runtime> {
         None
     } else {
         Some(unsafe { &mut *(ptr as *mut Runtime) })
+    }
+}
+
+unsafe fn request_from_ptr<'a>(ptr: *mut c_void) -> Option<&'a mut DestroyRequest> {
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { &mut *(ptr as *mut DestroyRequest) })
     }
 }
 
@@ -660,6 +662,7 @@ fn disconnect_session_callbacks(engine: *mut IBusEngine, data: *mut c_void) {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
+        self.alive.store(false, Ordering::SeqCst);
         let runtime_data = self as *mut Runtime as *mut c_void;
         if !self.factory.is_null() {
             disconnect_signal(
@@ -682,10 +685,12 @@ impl Drop for Runtime {
         self.sessions.clear();
         unsafe {
             if !self.factory.is_null() {
+                ibus_object_destroy(self.factory as *mut c_void);
                 g_object_unref(self.factory as *mut c_void);
                 self.factory = null_mut();
             }
             if !self.bus.is_null() {
+                ibus_object_destroy(self.bus as *mut c_void);
                 g_object_unref(self.bus as *mut c_void);
                 self.bus = null_mut();
             }
@@ -757,11 +762,20 @@ unsafe extern "C" fn engine_destroy_cb(_engine: *mut IBusEngine, user_data: *mut
         // Do not free the Rust session inside the destroy emission. A key or
         // UI callback may still be on the stack; the idle callback runs after
         // that stack has unwound and removes the session instead.
+        let request = Box::new(DestroyRequest {
+            runtime: session.runtime,
+            runtime_alive: session.runtime_alive.clone(),
+            session: user_data as *mut EngineSession,
+        });
+        let request_ptr = Box::into_raw(request);
+        // GLib owns the request until the idle source is destroyed. The
+        // destroy notify releases it on both normal removal and cancellation.
         let source = unsafe {
-            g_idle_add(
+            g_idle_add_full(
                 G_PRIORITY_DEFAULT_IDLE,
                 session_destroy_idle_cb as *const c_void,
-                user_data,
+                request_ptr as *mut c_void,
+                destroy_request_notify as *const c_void,
             )
         };
         if source == 0 {
@@ -774,20 +788,38 @@ unsafe extern "C" fn engine_destroy_cb(_engine: *mut IBusEngine, user_data: *mut
 
 unsafe extern "C" fn session_destroy_idle_cb(user_data: *mut c_void) -> c_int {
     guard_bool(|| {
-        let runtime_ptr = match unsafe { session_from_ptr(user_data) } {
-            Some(session) if session.destroyed => {
-                session.destroy_source = 0;
-                session.runtime
-            }
-            _ => return FALSE,
+        let request = match unsafe { request_from_ptr(user_data) } {
+            Some(request) => request,
+            None => return FALSE,
         };
+        if !request.runtime_alive.load(Ordering::SeqCst) {
+            return FALSE;
+        }
+        let runtime_ptr = request.runtime;
+        let session_ptr = request.session;
         let runtime = match unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) } {
             Some(runtime) => runtime,
             None => return FALSE,
         };
-        drop(runtime.sessions.remove(user_data as *mut EngineSession));
+        // The request is owned by GLib, but the session may already have been
+        // removed during teardown. Check the store before dereferencing it.
+        if !runtime.sessions.contains(session_ptr) {
+            return FALSE;
+        }
+        let session = match unsafe { session_from_ptr(session_ptr as *mut c_void) } {
+            Some(session) if session.destroyed => session,
+            _ => return FALSE,
+        };
+        session.destroy_source = 0;
+        drop(runtime.sessions.remove(session_ptr));
         FALSE
     })
+}
+
+unsafe extern "C" fn destroy_request_notify(data: *mut c_void) {
+    if !data.is_null() {
+        drop(unsafe { Box::from_raw(data as *mut DestroyRequest) });
+    }
 }
 
 unsafe extern "C" fn create_engine_cb(
@@ -850,6 +882,7 @@ unsafe extern "C" fn create_engine_cb(
             table,
             object_path,
             runtime_ptr,
+            runtime.alive.clone(),
         ));
         session.update_orientation();
         let session_ptr = runtime.sessions.insert(session);
@@ -1011,6 +1044,7 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
     let mut runtime = Box::new(Runtime {
         config,
         settings,
+        alive: Arc::new(AtomicBool::new(true)),
         bus,
         factory: null_mut(),
         sessions: SessionStore::new(),
@@ -1061,27 +1095,209 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
 
 #[cfg(test)]
 mod tests {
-    use super::{original_candidate_index, SessionStore};
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc,
+    use super::*;
+    use std::{
+        process::Command,
+        sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc, Mutex, MutexGuard,
+        },
     };
 
-    #[test]
-    fn page_two_rebased_click_selects_the_original_candidate() {
-        let candidates: Vec<String> = (0..40).map(|index| format!("candidate-{index}")).collect();
-        let original = original_candidate_index(10, 20, 10, candidates.len()).unwrap();
+    #[link(name = "gio-2.0")]
+    extern "C" {
+        fn g_test_dbus_new(flags: c_int) -> *mut c_void;
+        fn g_test_dbus_up(dbus: *mut c_void);
+        fn g_test_dbus_down(dbus: *mut c_void);
+        fn g_test_dbus_get_bus_address(dbus: *mut c_void) -> *const c_char;
+        fn g_dbus_connection_new_for_address_sync(
+            address: *const c_char,
+            flags: c_int,
+            observer: *mut c_void,
+            cancellable: *mut c_void,
+            error: *mut *mut c_void,
+        ) -> *mut c_void;
+    }
 
-        assert_eq!(candidates[original], "candidate-20");
-        assert_ne!(candidates[original], "candidate-10");
+    #[link(name = "glib-2.0")]
+    extern "C" {
+        fn g_main_context_iteration(context: *mut c_void, may_block: c_int) -> c_int;
+        fn g_error_free(error: *mut c_void);
+    }
+
+    #[repr(C)]
+    struct GError {
+        domain: c_uint,
+        code: c_int,
+        message: *mut c_char,
+    }
+
+    #[link(name = "gobject-2.0")]
+    extern "C" {
+        fn g_object_add_weak_pointer(object: *mut c_void, weak_pointer_location: *mut *mut c_void);
+        fn g_object_run_dispose(object: *mut c_void);
+    }
+
+    static BUS_LOCK: Mutex<()> = Mutex::new(());
+
+    fn bus_lock() -> MutexGuard<'static, ()> {
+        BUS_LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    struct PrivateBus {
+        dbus: *mut c_void,
+        connection: *mut c_void,
+    }
+
+    impl PrivateBus {
+        fn new() -> Option<Self> {
+            match Command::new("dbus-daemon").arg("--version").output() {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => {
+                    eprintln!("dbus-daemon --version failed: {}", output.status);
+                    return None;
+                }
+                Err(error) => {
+                    eprintln!("could not start dbus-daemon: {error}");
+                    return None;
+                }
+            }
+            unsafe {
+                ibus_init();
+                let dbus = g_test_dbus_new(0);
+                if dbus.is_null() {
+                    eprintln!("could not allocate GTestDBus");
+                    return None;
+                }
+                g_test_dbus_up(dbus);
+                let address = g_test_dbus_get_bus_address(dbus);
+                if address.is_null() {
+                    eprintln!("GTestDBus did not provide a bus address");
+                    g_test_dbus_down(dbus);
+                    g_object_unref(dbus);
+                    return None;
+                }
+                let mut error = null_mut();
+                let connection = g_dbus_connection_new_for_address_sync(
+                    address,
+                    9,
+                    null_mut(),
+                    null_mut(),
+                    &mut error,
+                );
+                if connection.is_null() {
+                    if !error.is_null() {
+                        let message = (*(error as *mut GError)).message;
+                        if !message.is_null() {
+                            eprintln!(
+                                "could not connect to the private D-Bus address: {}",
+                                std::ffi::CStr::from_ptr(message).to_string_lossy()
+                            );
+                        }
+                        g_error_free(error);
+                    } else {
+                        eprintln!("could not connect to the private D-Bus address");
+                    }
+                    g_test_dbus_down(dbus);
+                    g_object_unref(dbus);
+                    return None;
+                }
+                Some(Self { dbus, connection })
+            }
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.connection.is_null() {
+                    g_object_unref(self.connection);
+                }
+                if !self.dbus.is_null() {
+                    g_test_dbus_down(self.dbus);
+                    g_object_unref(self.dbus);
+                }
+            }
+        }
+    }
+
+    unsafe extern "C" fn count_destroy(_object: *mut c_void, data: *mut c_void) {
+        if !data.is_null() {
+            unsafe { &*(data as *mut AtomicUsize) }.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    unsafe fn make_session(
+        runtime: &mut Runtime,
+        connection: *mut c_void,
+        path: &str,
+        engine_finalized: *mut *mut c_void,
+        table_finalized: *mut *mut c_void,
+        destroy_count: *mut AtomicUsize,
+    ) -> *mut IBusEngine {
+        let engine_name = CString::new("OpenBangla").unwrap();
+        let object_path = CString::new(path).unwrap();
+        let engine = ibus_engine_new(engine_name.as_ptr(), object_path.as_ptr(), connection);
+        assert!(!engine.is_null());
+        let engine = g_object_ref_sink(engine as *mut c_void) as *mut IBusEngine;
+        let table = ibus_lookup_table_new(LOOKUP_PAGE_SIZE, 0, TRUE, TRUE);
+        assert!(!table.is_null());
+        let table = g_object_ref_sink(table as *mut c_void) as *mut IBusLookupTable;
+
+        *engine_finalized = engine as *mut c_void;
+        g_object_add_weak_pointer(engine as *mut c_void, engine_finalized);
+        *table_finalized = table as *mut c_void;
+        g_object_add_weak_pointer(table as *mut c_void, table_finalized);
+
+        let session = Box::new(EngineSession::new(
+            runtime.config.clone(),
+            runtime.settings.clone(),
+            engine,
+            table,
+            object_path,
+            runtime as *mut Runtime,
+            runtime.alive.clone(),
+        ));
+        let session_ptr = runtime.sessions.insert(session);
+        connect_signal(
+            engine as *mut c_void,
+            b"destroy\0",
+            engine_destroy_cb as *const c_void,
+            session_ptr as *mut c_void,
+        );
+        connect_signal(
+            engine as *mut c_void,
+            b"destroy\0",
+            count_destroy as *const c_void,
+            destroy_count as *mut c_void,
+        );
+        engine
+    }
+
+    fn empty_runtime() -> Box<Runtime> {
+        let mut config = Config::default();
+        assert!(config.set_layout_file_path("avro_phonetic"));
+        assert!(config.set_user_dir("/tmp"));
+        Box::new(Runtime {
+            config,
+            settings: Settings::default(),
+            alive: Arc::new(AtomicBool::new(true)),
+            bus: null_mut(),
+            factory: null_mut(),
+            sessions: SessionStore::new(),
+            next_id: 0,
+        })
     }
 
     #[test]
-    fn unpaged_tables_and_invalid_clicks_are_handled() {
-        assert_eq!(original_candidate_index(15, 15, 10, 20), Some(15));
-        assert_eq!(original_candidate_index(20, 15, 10, 20), None);
-        assert_eq!(original_candidate_index(30, 20, 10, 40), None);
-        assert_eq!(original_candidate_index(0, 0, 0, 40), None);
+    fn full_table_click_uses_the_absolute_candidate_index() {
+        let candidates: Vec<String> = (0..40).map(|index| format!("candidate-{index}")).collect();
+        let cursor = 20;
+        let visible_page_start = cursor;
+        let click = absolute_candidate_index(visible_page_start, candidates.len()).unwrap();
+
+        assert_eq!(candidates[click], "candidate-20");
+        assert_eq!(absolute_candidate_index(40, candidates.len()), None);
     }
 
     #[test]
@@ -1111,5 +1327,135 @@ mod tests {
         store.clear();
         assert_eq!(store.len(), 0);
         assert_eq!(drops.load(Ordering::SeqCst), 9);
+    }
+
+    #[test]
+    fn idle_request_stops_before_touching_a_dead_runtime() {
+        let request = Box::new(DestroyRequest {
+            runtime: 1 as *mut Runtime,
+            runtime_alive: Arc::new(AtomicBool::new(false)),
+            session: 1 as *mut EngineSession,
+        });
+        let request_ptr = Box::into_raw(request);
+        let result = unsafe { session_destroy_idle_cb(request_ptr as *mut c_void) };
+        assert_eq!(result, FALSE);
+        unsafe {
+            destroy_request_notify(request_ptr as *mut c_void);
+        }
+    }
+
+    #[test]
+    fn engine_destroy_callback_removes_session_and_releases_native_objects() {
+        let _guard = bus_lock();
+        let Some(bus) = PrivateBus::new() else {
+            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
+            return;
+        };
+        unsafe {
+            let mut runtime = empty_runtime();
+            let mut engine_finalized: *mut c_void = null_mut();
+            let mut table_finalized: *mut c_void = null_mut();
+            let mut destroys = AtomicUsize::new(0);
+            let engine = make_session(
+                &mut runtime,
+                bus.connection,
+                "/org/freedesktop/IBus/Engine/IdleTest",
+                &mut engine_finalized,
+                &mut table_finalized,
+                &mut destroys,
+            );
+
+            g_object_run_dispose(engine as *mut c_void);
+            for _ in 0..16 {
+                g_main_context_iteration(null_mut(), FALSE);
+                if runtime.sessions.len() == 0 {
+                    break;
+                }
+            }
+
+            assert_eq!(runtime.sessions.len(), 0);
+            assert_eq!(destroys.load(Ordering::SeqCst), 1);
+            assert!(table_finalized.is_null());
+            assert!(engine_finalized.is_null());
+        }
+    }
+
+    #[test]
+    fn runtime_teardown_cancels_pending_destroy_request() {
+        let _guard = bus_lock();
+        let Some(bus) = PrivateBus::new() else {
+            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
+            return;
+        };
+        unsafe {
+            let mut runtime = empty_runtime();
+            let mut engine_finalized: *mut c_void = null_mut();
+            let mut table_finalized: *mut c_void = null_mut();
+            let mut destroys = AtomicUsize::new(0);
+            let engine = make_session(
+                &mut runtime,
+                bus.connection,
+                "/org/freedesktop/IBus/Engine/PendingTest",
+                &mut engine_finalized,
+                &mut table_finalized,
+                &mut destroys,
+            );
+
+            ibus_object_destroy(engine as *mut c_void);
+            assert_eq!(runtime.sessions.len(), 1);
+            drop(runtime);
+
+            assert!(engine_finalized.is_null());
+            assert!(table_finalized.is_null());
+            assert_eq!(destroys.load(Ordering::SeqCst), 1);
+            for _ in 0..4 {
+                g_main_context_iteration(null_mut(), FALSE);
+            }
+        }
+    }
+
+    #[test]
+    fn runtime_teardown_destroys_engine_and_factory_services() {
+        let _guard = bus_lock();
+        let Some(bus) = PrivateBus::new() else {
+            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
+            return;
+        };
+        unsafe {
+            let factory = ibus_factory_new(bus.connection);
+            assert!(!factory.is_null());
+            let factory = g_object_ref_sink(factory as *mut c_void) as *mut IBusFactory;
+            let mut factory_finalized: *mut c_void = factory as *mut c_void;
+            let mut factory_destroys = AtomicUsize::new(0);
+            g_object_add_weak_pointer(factory as *mut c_void, &mut factory_finalized);
+            connect_signal(
+                factory as *mut c_void,
+                b"destroy\0",
+                count_destroy as *const c_void,
+                &mut factory_destroys as *mut AtomicUsize as *mut c_void,
+            );
+
+            let mut runtime = empty_runtime();
+            runtime.factory = factory;
+            let mut engine_finalized: *mut c_void = null_mut();
+            let mut table_finalized: *mut c_void = null_mut();
+            let mut engine_destroys = AtomicUsize::new(0);
+            make_session(
+                &mut runtime,
+                bus.connection,
+                "/org/freedesktop/IBus/Engine/TeardownTest",
+                &mut engine_finalized,
+                &mut table_finalized,
+                &mut engine_destroys,
+            );
+
+            drop(runtime);
+
+            assert_eq!(engine_destroys.load(Ordering::SeqCst), 1);
+            assert_eq!(factory_destroys.load(Ordering::SeqCst), 1);
+            assert!(engine_finalized.is_null());
+            assert!(table_finalized.is_null());
+            assert!(factory_finalized.is_null());
+        }
     }
 }
