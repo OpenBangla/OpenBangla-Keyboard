@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
     process,
     sync::atomic::{AtomicUsize, Ordering},
+    thread,
+    time::Duration,
 };
 
 use openbangla_keyboard::{migration::migrate_legacy, settings::Settings};
@@ -78,15 +80,16 @@ fn migrates_legacy_files_and_converts_old_layouts() {
     );
     let converted = fs::read_to_string(user.join("layouts").join("old.json")).unwrap();
     assert!(converted.contains("Key_a_Normal"));
-    assert!(!legacy.exists());
+    assert!(legacy.is_dir());
+    assert!(legacy.join("autocorrect.json").is_file());
     assert!(!settings.previous_user_data_remains);
     assert_eq!(report.copied_files.len(), 2);
     assert_eq!(report.converted_layouts.len(), 1);
-    assert!(report.legacy_dir_removed);
+    assert!(!report.legacy_dir_removed);
 }
 
 #[test]
-fn migration_refuses_cleanup_with_unhandled_entries() {
+fn migration_preserves_unhandled_entries_without_blocking_valid_files() {
     let dir = TestDir::new("unhandled");
     let home = dir.path().join("home");
     let user = dir.path().join("user");
@@ -99,9 +102,11 @@ fn migration_refuses_cleanup_with_unhandled_entries() {
     fs::write(legacy.join("other.txt"), "keep me").unwrap();
     let mut settings = Settings::default();
 
-    let result = migrate_legacy(&home, &user, &mut settings);
+    let report = migrate_legacy(&home, &user, &mut settings).unwrap();
 
-    assert!(result.is_err());
+    assert!(user.join("autocorrect.json").is_file());
+    assert!(user.join("phonetic-candidate-selection.json").is_file());
+    assert!(user.join("layouts").join("old.json").is_file());
     assert!(legacy
         .join("Layouts")
         .join("Nested")
@@ -110,6 +115,39 @@ fn migration_refuses_cleanup_with_unhandled_entries() {
     assert!(legacy.join("Layouts").join("import.avrolayout").is_file());
     assert!(legacy.join("other.txt").is_file());
     assert!(settings.previous_user_data_remains);
+    assert!(!report.legacy_dir_removed);
+}
+
+#[test]
+fn migration_preserves_entries_created_after_initial_scan() {
+    let dir = TestDir::new("late-entry");
+    let home = dir.path().join("home");
+    let user = dir.path().join("user");
+    fs::create_dir_all(&home).unwrap();
+    let legacy = make_legacy(&home);
+    let late_path = legacy.join("late-entry.txt");
+    let writer_legacy = legacy.clone();
+    let destination = user.join("autocorrect.json");
+    let writer = thread::spawn(move || {
+        // Wait for the destination copy so the late entry is created while
+        // migration is still running.
+        for _ in 0..2_000 {
+            if destination.exists() || !writer_legacy.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        fs::write(writer_legacy.join("late-entry.txt"), "late").unwrap();
+    });
+    let mut settings = Settings::default();
+
+    let result = migrate_legacy(&home, &user, &mut settings);
+    writer.join().unwrap();
+    let report = result.unwrap();
+
+    assert!(late_path.is_file());
+    assert!(legacy.join("Layouts").join("old.json").is_file());
+    assert!(!report.legacy_dir_removed);
 }
 
 #[test]

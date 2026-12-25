@@ -14,7 +14,7 @@ pub struct MigrationReport {
     pub copied_files: Vec<PathBuf>,
     /// Destination paths for layouts converted from the old JSON format.
     pub converted_layouts: Vec<PathBuf>,
-    /// Whether the legacy directory was removed after a successful migration.
+    /// Always false: migration preserves the legacy source tree.
     pub legacy_dir_removed: bool,
 }
 
@@ -22,7 +22,6 @@ pub struct MigrationReport {
 pub enum MigrationError {
     Io(io::Error),
     Conversion(ConversionError),
-    UnhandledEntries(Vec<PathBuf>),
 }
 
 impl fmt::Display for MigrationError {
@@ -32,10 +31,6 @@ impl fmt::Display for MigrationError {
             Self::Conversion(error) => {
                 write!(formatter, "legacy layout conversion failed: {error}")
             }
-            Self::UnhandledEntries(paths) => write!(
-                formatter,
-                "legacy migration refused cleanup; unhandled entries remain: {paths:?}"
-            ),
         }
     }
 }
@@ -45,7 +40,6 @@ impl std::error::Error for MigrationError {
         match self {
             Self::Io(error) => Some(error),
             Self::Conversion(error) => Some(error),
-            Self::UnhandledEntries(_) => None,
         }
     }
 }
@@ -64,9 +58,10 @@ impl From<ConversionError> for MigrationError {
 
 /// Migrate data from `home/.OpenBangla-Keyboard` into the XDG user directory.
 ///
-/// The legacy directory is removed only after every copy and layout conversion
-/// succeeds. The completion flag is changed in memory on success; the caller
-/// can persist it with `Settings::save` as part of application startup.
+/// Known files are copied or converted even when unrelated entries exist. The
+/// source tree is never modified or removed. The completion flag is changed in
+/// memory only after a final scan finds no unhandled entries; the caller can
+/// persist it with `Settings::save` as part of application startup.
 pub fn migrate_legacy(
     home: &Path,
     user: &Path,
@@ -90,13 +85,8 @@ pub fn migrate_legacy(
         Err(error) => return Err(MigrationError::Io(error)),
     }
 
-    let unhandled = unhandled_entries(&legacy)?;
-    if !unhandled.is_empty() {
-        return Err(MigrationError::UnhandledEntries(unhandled));
-    }
-
-    // Do not remove anything in this function until all of these steps have
-    // succeeded. In particular, conversion errors leave the source untouched.
+    // Copy and convert every known regular file. Unrelated entries are left
+    // for the final scan and never block valid migration work.
     for file_name in ["phonetic-candidate-selection.json", "autocorrect.json"] {
         let source = legacy.join(file_name);
         let destination = user.join(file_name);
@@ -111,9 +101,11 @@ pub fn migrate_legacy(
         report.converted_layouts.push(destination);
     }
 
-    fs::remove_dir_all(&legacy)?;
-    settings.previous_user_data_remains = false;
-    report.legacy_dir_removed = true;
+    // Revalidate after all migration work. There is deliberately no recursive
+    // deletion: entries created during migration are preserved as well.
+    let unhandled = unhandled_entries(&legacy)?;
+    settings.previous_user_data_remains = !unhandled.is_empty();
+    report.legacy_dir_removed = false;
     Ok(report)
 }
 
@@ -140,15 +132,21 @@ fn unhandled_entries(legacy: &Path) -> io::Result<Vec<PathBuf>> {
             _ => unhandled.push(path),
         }
     }
+    unhandled.sort();
     Ok(unhandled)
 }
 
 fn copy_if_present(source: &Path, destination: &Path) -> io::Result<bool> {
-    let contents = match fs::read(source) {
-        Ok(contents) => contents,
+    let metadata = match fs::symlink_metadata(source) {
+        Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
+    // Wrong-type entries are unhandled, not a reason to block other files.
+    if !metadata.file_type().is_file() {
+        return Ok(false);
+    }
+    let contents = fs::read(source)?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -157,16 +155,20 @@ fn copy_if_present(source: &Path, destination: &Path) -> io::Result<bool> {
 }
 
 fn json_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Ok(Vec::new()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
-    };
+    }
+    let entries = fs::read_dir(directory)?;
     let mut files = Vec::new();
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if path.is_file() && path.extension().and_then(|value| value.to_str()) == Some("json") {
+        if entry.file_type()?.is_file()
+            && path.extension().and_then(|value| value.to_str()) == Some("json")
+        {
             files.push(path);
         }
     }
