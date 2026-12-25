@@ -90,6 +90,30 @@ fn running_as_root() -> bool {
     }
 }
 
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn umask(mask: u32) -> u32;
+}
+
+#[cfg(target_os = "linux")]
+struct UmaskGuard(u32);
+
+#[cfg(target_os = "linux")]
+impl UmaskGuard {
+    fn new(mask: u32) -> Self {
+        Self(unsafe { umask(mask) })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for UmaskGuard {
+    fn drop(&mut self) {
+        unsafe {
+            umask(self.0);
+        }
+    }
+}
+
 #[test]
 fn defaults_match_the_legacy_layout_and_options() {
     let _guard = env_lock();
@@ -360,4 +384,54 @@ fn failed_atomic_save_preserves_the_existing_file() {
 
     assert!(result.is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
+}
+
+#[test]
+fn inline_comments_are_ignored_and_quoted_semicolons_survive() {
+    let _guard = env_lock();
+    let dir = TestDir::new("inline-comments");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let file = config_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        &file,
+        "[layout]\nname=Avro Phonetic ; comment\npath=\"/tmp/layout;with,comma=equals.json\" ; another comment\n",
+    )
+    .unwrap();
+
+    let settings = Settings::load();
+    assert_eq!(settings.layout_name, "Avro Phonetic");
+    assert_eq!(
+        settings.layout_path,
+        PathBuf::from("/tmp/layout;with,comma=equals.json")
+    );
+
+    settings.save().unwrap();
+    let contents = fs::read_to_string(&file).unwrap();
+    assert!(!contents.contains("comment"));
+    assert!(contents.contains("path=\"/tmp/layout;with,comma=equals.json\""));
+}
+
+#[test]
+fn atomic_save_preserves_existing_file_permissions() {
+    let _guard = env_lock();
+    #[cfg(target_os = "linux")]
+    let _umask = UmaskGuard::new(0o022);
+    let dir = TestDir::new("permissions");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let file = config_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "[layout]\nname=Original\n").unwrap();
+
+    use std::os::unix::fs::PermissionsExt;
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_mode(0o600);
+    fs::set_permissions(&file, permissions).unwrap();
+    let mut settings = Settings::load();
+    settings.layout_name = "Changed".to_owned();
+
+    settings.save().unwrap();
+
+    let mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }

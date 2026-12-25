@@ -490,6 +490,7 @@ fn next_ini_line(contents: &str, position: &mut usize) -> Option<(usize, usize, 
         let mut index = start;
         let mut in_quotes = false;
         let mut equals = None;
+        let mut value_end = None;
         while index < bytes.len() {
             match bytes[index] {
                 b'\\' => {
@@ -518,6 +519,7 @@ fn next_ini_line(contents: &str, position: &mut usize) -> Option<(usize, usize, 
                     index += 1;
                 }
                 b';' if !in_quotes => {
+                    value_end = Some(index);
                     while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
                         index += 1;
                     }
@@ -528,7 +530,7 @@ fn next_ini_line(contents: &str, position: &mut usize) -> Option<(usize, usize, 
             }
         }
 
-        let end = index;
+        let end = value_end.unwrap_or(index);
         if index < bytes.len() {
             if bytes[index] == b'\r' {
                 index += 1;
@@ -899,6 +901,11 @@ fn atomic_write(file: &Path, contents: &str) -> io::Result<()> {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("settings");
+    let permissions = match fs::metadata(file) {
+        Ok(metadata) => Some(metadata.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
 
     for _ in 0..128 {
         let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -910,6 +917,9 @@ fn atomic_write(file: &Path, contents: &str) -> io::Result<()> {
         {
             Ok(mut handle) => {
                 let result = (|| -> io::Result<()> {
+                    if let Some(permissions) = &permissions {
+                        fs::set_permissions(&temporary, permissions.clone())?;
+                    }
                     handle.write_all(contents.as_bytes())?;
                     handle.sync_all()?;
                     drop(handle);
