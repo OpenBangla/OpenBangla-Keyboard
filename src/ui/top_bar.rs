@@ -8,29 +8,73 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::RefCell,
+    env,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gtk::prelude::*;
 use gtk::{Box, Button, ComboBoxText, Label, Orientation, Window, WindowType};
 
 use crate::{
     layout::{discover_layouts, LayoutDesc},
+    migration::migrate_legacy,
     paths::Paths,
     settings::Settings,
 };
 
-use super::{layout_viewer, settings_dialog, UiError};
+use super::{
+    about_dialog, autocorrect_dialog, layout_import, layout_viewer, settings_dialog, updater,
+    UiError,
+};
 
 struct AppState {
     settings: Settings,
     layouts: Vec<LayoutDesc>,
+    startup_error: Option<String>,
+}
+
+/// Run the Task 2 migration only when the legacy completion flag says that
+/// previous user data may remain. The caller persists any flag change.
+pub fn migrate_legacy_at_startup(
+    settings: &mut Settings,
+    home: &Path,
+    user: &Path,
+) -> Result<bool, UiError> {
+    if !settings.previous_user_data_remains {
+        return Ok(false);
+    }
+    migrate_legacy(home, user, settings)
+        .map_err(|error| UiError::Message(format!("legacy migration failed: {error}")))?;
+    Ok(true)
+}
+
+fn home_directory() -> PathBuf {
+    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
 }
 
 impl AppState {
     fn load() -> Result<Self, UiError> {
-        let settings = Settings::load();
-        let layouts = discover_layouts(&Paths::system_data_dir(), &Paths::user_data_dir())?;
-        Ok(Self { settings, layouts })
+        let mut settings = Settings::load();
+        let user = Paths::user_data_dir();
+        let mut startup_error = None;
+        match migrate_legacy_at_startup(&mut settings, &home_directory(), &user) {
+            Ok(true) => {
+                if let Err(error) = settings.save() {
+                    startup_error = Some(format!("could not save migrated settings: {error}"));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => startup_error = Some(error.to_string()),
+        }
+        let layouts = discover_layouts(&Paths::system_data_dir(), &user)?;
+        Ok(Self {
+            settings,
+            layouts,
+            startup_error,
+        })
     }
 
     fn selected_layout(&self) -> Option<LayoutDesc> {
@@ -122,6 +166,56 @@ fn show_settings(parent: &Window, state: &Rc<RefCell<AppState>>) {
     }
 }
 
+fn reload_layouts(
+    state: &Rc<RefCell<AppState>>,
+    combo: &ComboBoxText,
+    changed_handler: &gtk::glib::SignalHandlerId,
+) -> Result<(), UiError> {
+    let layouts = discover_layouts(&Paths::system_data_dir(), &Paths::user_data_dir())?;
+    state.borrow_mut().layouts = layouts;
+    combo.block_signal(changed_handler);
+    combo.remove_all();
+    let active = {
+        let state = state.borrow();
+        for layout in &state.layouts {
+            combo.append_text(&layout.name);
+        }
+        selected_index(&state)
+    };
+    combo.set_active(active);
+    combo.unblock_signal(changed_handler);
+    Ok(())
+}
+
+fn import_layout(
+    parent: &Window,
+    state: &Rc<RefCell<AppState>>,
+    combo: &ComboBoxText,
+    changed_handler: &gtk::glib::SignalHandlerId,
+) {
+    match layout_import::show(parent) {
+        Ok(Some(_)) => {
+            if let Err(error) = reload_layouts(state, combo, changed_handler) {
+                show_error(parent, &error.to_string());
+            }
+        }
+        Ok(None) => {}
+        Err(error) => show_error(parent, &error.to_string()),
+    }
+}
+
+fn show_autocorrect(parent: &Window) {
+    if let Err(error) = autocorrect_dialog::show(parent) {
+        show_error(parent, &error.to_string());
+    }
+}
+
+fn show_about(parent: &Window) {
+    if let Err(error) = about_dialog::show(parent) {
+        show_error(parent, &error.to_string());
+    }
+}
+
 fn save_top_bar_position(window: &Window, state: &Rc<RefCell<AppState>>) {
     state.borrow_mut().settings.top_bar_window_position = window.position();
     save_settings(state, window);
@@ -133,7 +227,7 @@ pub fn run() -> Result<(), UiError> {
     let state = Rc::new(RefCell::new(AppState::load()?));
     let window = Window::new(WindowType::Toplevel);
     window.set_title("OpenBangla Keyboard");
-    window.set_default_size(460, 48);
+    window.set_default_size(940, 48);
     window.set_resizable(false);
     window.set_keep_above(true);
 
@@ -160,18 +254,26 @@ pub fn run() -> Result<(), UiError> {
 
     let view_button = Button::with_label("View layout");
     controls.pack_start(&view_button, false, false, 0);
+    let import_button = Button::with_label("Import layout");
+    controls.pack_start(&import_button, false, false, 0);
     let settings_button = Button::with_label("Settings");
     controls.pack_start(&settings_button, false, false, 0);
+    let autocorrect_button = Button::with_label("Autocorrect");
+    controls.pack_start(&autocorrect_button, false, false, 0);
+    let about_button = Button::with_label("About");
+    controls.pack_start(&about_button, false, false, 0);
+    let update_button = Button::with_label("Check for updates");
+    controls.pack_start(&update_button, false, false, 0);
     let quit_button = Button::with_label("Quit");
     controls.pack_start(&quit_button, false, false, 0);
 
-    {
+    let layout_changed_handler = Rc::new({
         let state = Rc::clone(&state);
         let window = window.clone();
         layout_combo.connect_changed(move |combo| {
             choose_layout(combo, &state, &window);
-        });
-    }
+        })
+    });
     {
         let state = Rc::clone(&state);
         let window = window.clone();
@@ -181,6 +283,29 @@ pub fn run() -> Result<(), UiError> {
         let state = Rc::clone(&state);
         let window = window.clone();
         settings_button.connect_clicked(move |_| show_settings(&window, &state));
+    }
+    {
+        let state = Rc::clone(&state);
+        let window = window.clone();
+        let combo = layout_combo.clone();
+        let changed_handler = Rc::clone(&layout_changed_handler);
+        import_button.connect_clicked(move |_| {
+            import_layout(&window, &state, &combo, changed_handler.as_ref())
+        });
+    }
+    {
+        let window = window.clone();
+        autocorrect_button.connect_clicked(move |_| show_autocorrect(&window));
+    }
+    {
+        let window = window.clone();
+        about_button.connect_clicked(move |_| show_about(&window));
+    }
+    {
+        let window = window.clone();
+        update_button.connect_clicked(move |_| {
+            updater::check_for_updates(&window, env!("CARGO_PKG_VERSION"), true);
+        });
     }
     {
         let state = Rc::clone(&state);
@@ -201,6 +326,14 @@ pub fn run() -> Result<(), UiError> {
     }
 
     window.show_all();
+    let startup_error = state.borrow().startup_error.clone();
+    if let Some(error) = startup_error {
+        show_error(&window, &error);
+    }
+    let update_check = state.borrow().settings.update_check;
+    if update_check {
+        updater::check_for_updates(&window, env!("CARGO_PKG_VERSION"), false);
+    }
     if (x, y) != (0, 0) {
         window.move_(x, y);
     }

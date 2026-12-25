@@ -8,9 +8,14 @@
 // the Free Software Foundation, either version 3 of the License, or
 // (at your option) any later version.
 
+pub mod about_dialog;
+pub mod autocorrect_dialog;
+pub mod layout_import;
 pub mod layout_viewer;
 pub mod settings_dialog;
+pub mod single_instance;
 pub mod top_bar;
+pub mod updater;
 
 use std::{fmt, io};
 
