@@ -150,6 +150,20 @@ fn tab_and_arrows_move_the_candidate_selection() {
 }
 
 #[test]
+fn auxiliary_text_and_candidate_clicks_use_the_requested_index() {
+    let (mut engine, _dir) = phonetic_engine();
+    type_ascii(&mut engine, "help");
+
+    assert_eq!(engine.auxiliary_text(), Some("help".to_owned()));
+    assert_eq!(engine.commit_candidate(99), None);
+    assert!(engine.ongoing_input_session());
+    assert_eq!(engine.commit_candidate(1), Some("🆘".to_owned()));
+    assert!(!engine.ongoing_input_session());
+    assert!(engine.suggestions().is_empty());
+    assert_eq!(engine.auxiliary_text(), None);
+}
+
+#[test]
 fn navigation_and_space_commit_when_they_cannot_move_selection() {
     let (mut engine, _dir) = phonetic_engine();
     type_ascii(&mut engine, "help");

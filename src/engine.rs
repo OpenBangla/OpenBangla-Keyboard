@@ -245,6 +245,29 @@ impl Engine {
         }
     }
 
+    /// Commit the candidate at `index` and end the current input session.
+    ///
+    /// iBus candidate clicks supply an index directly. Invalid indices leave
+    /// the current composition untouched.
+    pub fn commit_candidate(&mut self, index: usize) -> Option<String> {
+        if self.suggestion.is_empty() {
+            return None;
+        }
+        let len = if self.suggestion.is_lonely() {
+            1
+        } else {
+            self.suggestion.len()
+        };
+        if index >= len {
+            return None;
+        }
+
+        let text = self.suggestion.get_pre_edit_text(index);
+        self.context.candidate_committed(index);
+        self.reset();
+        Some(text)
+    }
+
     /// Commit the selected candidate and end the current input session.
     pub fn commit(&mut self) -> Option<String> {
         if self.suggestion.is_empty() {
@@ -295,6 +318,17 @@ impl Engine {
             self.selected_index
         };
         Some(self.suggestion.get_pre_edit_text(index))
+    }
+
+    /// Return the auxiliary text for a full suggestion list.
+    ///
+    /// Lonely and empty suggestions do not have an auxiliary text bar.
+    pub fn auxiliary_text(&self) -> Option<String> {
+        if self.suggestion.is_empty() || self.suggestion.is_lonely() {
+            None
+        } else {
+            Some(self.suggestion.get_auxiliary_text().to_owned())
+        }
     }
 
     pub fn selected_index(&self) -> usize {

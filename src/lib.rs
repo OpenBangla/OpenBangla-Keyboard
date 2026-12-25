@@ -7,7 +7,7 @@ pub mod paths;
 pub mod settings;
 
 pub use engine::{Engine, KeyAction};
-pub use ibus::{map_key, map_modifiers, Modifiers};
+pub use ibus::{map_key, map_modifiers, run_ibus_engine, IbusError, Modifiers};
 
 pub use conversion::{convert_avro_v5, convert_layout_format, ConversionError};
 pub use layout::{discover_layouts, LayoutDesc, LayoutType};
