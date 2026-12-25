@@ -140,6 +140,9 @@ extern "C" {
     fn ibus_lookup_table_clear(table: *mut IBusLookupTable);
     fn ibus_lookup_table_append_candidate(table: *mut IBusLookupTable, text: *mut IBusText);
     fn ibus_lookup_table_set_cursor_pos(table: *mut IBusLookupTable, cursor_pos: c_uint);
+    fn ibus_lookup_table_get_cursor_pos(table: *mut IBusLookupTable) -> c_uint;
+    fn ibus_lookup_table_get_page_size(table: *mut IBusLookupTable) -> c_uint;
+    fn ibus_lookup_table_get_number_of_candidates(table: *mut IBusLookupTable) -> c_uint;
     fn ibus_lookup_table_set_orientation(table: *mut IBusLookupTable, orientation: c_int);
 
     fn ibus_text_new_from_string(text: *const c_char) -> *mut IBusText;
@@ -202,10 +205,21 @@ extern "C" {
     fn g_source_remove(source_id: c_uint) -> c_int;
 }
 
-/// Validate an absolute click index for the complete table sent to iBus.
-fn absolute_candidate_index(click_index: usize, candidate_count: usize) -> Option<usize> {
-    if click_index < candidate_count {
-        Some(click_index)
+/// Map a GTK page-local click to the original suggestion index using the
+/// current native lookup-table cursor and page size.
+fn paged_candidate_index(
+    click_index: usize,
+    cursor_pos: usize,
+    page_size: usize,
+    suggestion_count: usize,
+) -> Option<usize> {
+    if page_size == 0 || click_index >= page_size || cursor_pos >= suggestion_count {
+        return None;
+    }
+    let page_begin = (cursor_pos / page_size).checked_mul(page_size)?;
+    let original = page_begin.checked_add(click_index)?;
+    if original < suggestion_count {
+        Some(original)
     } else {
         None
     }
@@ -273,6 +287,7 @@ struct EngineSession {
     runtime_alive: Arc<AtomicBool>,
     destroyed: bool,
     destroy_source: c_uint,
+    callback_depth: usize,
     // iBus duplicates the path, but retaining it also covers implementations
     // which retain the pointer for the lifetime of the engine object.
     _object_path: CString,
@@ -306,6 +321,7 @@ impl EngineSession {
             runtime_alive,
             destroyed: false,
             destroy_source: 0,
+            callback_depth: 0,
             _object_path: object_path,
         }
     }
@@ -373,57 +389,93 @@ impl EngineSession {
         }
     }
 
-    fn update_preedit(&self, value: &str) {
+    fn update_preedit(&self, value: &str) -> Result<(), IbusError> {
         if self.destroyed || self.ibus_engine.is_null() {
-            return;
+            return Ok(());
         }
-        let value = match CString::new(value) {
-            Ok(value) => value,
-            Err(_) => return,
-        };
+        let value =
+            CString::new(value).map_err(|_| ffi_error("preedit text contains a NUL byte"))?;
         unsafe {
             let text = ibus_text_new_from_string(value.as_ptr());
             if text.is_null() {
-                return;
+                return Err(ffi_error("could not allocate iBus preedit text"));
             }
             let length = ibus_text_get_length(text);
             ibus_engine_update_preedit_text(self.ibus_engine, text, length, TRUE);
         }
+        Ok(())
     }
 
-    fn update_lookup_table(&self, suggestions: &[String], auxiliary: &str, selected: usize) {
-        if self.destroyed || self.ibus_engine.is_null() || self.table.is_null() {
-            return;
+    fn update_lookup_table(
+        &self,
+        suggestions: &[String],
+        auxiliary: &str,
+        selected: usize,
+    ) -> Result<(), IbusError> {
+        if selected >= suggestions.len() {
+            self.reset_ui();
+            return Err(ffi_error(
+                "selected candidate is outside the suggestion list",
+            ));
         }
-        let auxiliary = match CString::new(auxiliary) {
-            Ok(value) => value,
-            Err(_) => return,
+        let suggestion_strings = match suggestions
+            .iter()
+            .map(|suggestion| {
+                CString::new(suggestion.as_str())
+                    .map_err(|_| ffi_error("candidate text contains a NUL byte"))
+            })
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(strings) => strings,
+            Err(error) => {
+                self.reset_ui();
+                return Err(error);
+            }
         };
+        let auxiliary = match CString::new(auxiliary) {
+            Ok(auxiliary) => auxiliary,
+            Err(_) => {
+                self.reset_ui();
+                return Err(ffi_error("auxiliary text contains a NUL byte"));
+            }
+        };
+        if self.destroyed || self.ibus_engine.is_null() || self.table.is_null() {
+            return Ok(());
+        }
+
         unsafe {
             ibus_lookup_table_clear(self.table);
-            let auxiliary_text = ibus_text_new_from_string(auxiliary.as_ptr());
-            if !auxiliary_text.is_null() {
-                ibus_engine_update_auxiliary_text(self.ibus_engine, auxiliary_text, TRUE);
-            }
-
-            for suggestion in suggestions {
-                let suggestion = match CString::new(suggestion.as_str()) {
-                    Ok(value) => value,
-                    Err(_) => continue,
-                };
+            for suggestion in &suggestion_strings {
                 let text = ibus_text_new_from_string(suggestion.as_ptr());
-                if !text.is_null() {
-                    ibus_lookup_table_append_candidate(self.table, text);
+                if text.is_null() {
+                    self.reset_ui();
+                    return Err(ffi_error("could not allocate an iBus candidate"));
                 }
+                ibus_lookup_table_append_candidate(self.table, text);
+            }
+            let native_count = ibus_lookup_table_get_number_of_candidates(self.table) as usize;
+            if native_count != suggestion_strings.len() {
+                self.reset_ui();
+                return Err(ffi_error("native and Rust candidate counts differ"));
             }
             ibus_lookup_table_set_cursor_pos(self.table, selected as c_uint);
+
+            // Create auxiliary text last. If allocation fails, reset_ui clears
+            // any candidates already appended to the native table.
+            let auxiliary_text = ibus_text_new_from_string(auxiliary.as_ptr());
+            if auxiliary_text.is_null() {
+                self.reset_ui();
+                return Err(ffi_error("could not allocate iBus auxiliary text"));
+            }
+            ibus_engine_update_auxiliary_text(self.ibus_engine, auxiliary_text, TRUE);
             ibus_engine_update_lookup_table(self.ibus_engine, self.table, TRUE);
         }
+        Ok(())
     }
 
-    fn update_ui(&mut self) {
+    fn update_ui(&mut self) -> Result<(), IbusError> {
         if self.destroyed {
-            return;
+            return Ok(());
         }
         let suggestions = self.engine.suggestions();
         let auxiliary = self.engine.auxiliary_text();
@@ -432,15 +484,16 @@ impl EngineSession {
 
         match (auxiliary, preedit) {
             (Some(auxiliary), Some(preedit)) => {
-                self.update_lookup_table(&suggestions, &auxiliary, selected);
-                self.update_preedit(&preedit);
+                self.update_lookup_table(&suggestions, &auxiliary, selected)?;
+                self.update_preedit(&preedit)?;
             }
             (None, Some(preedit)) => {
                 self.hide_candidate_ui();
-                self.update_preedit(&preedit);
+                self.update_preedit(&preedit)?;
             }
             _ => self.reset_ui(),
         }
+        Ok(())
     }
 
     fn commit_text(&self, value: &str) {
@@ -475,8 +528,10 @@ impl EngineSession {
 
         if let Some(commit) = action.commit {
             self.commit_text(&commit);
-        } else {
-            self.update_ui();
+        } else if let Err(error) = self.update_ui() {
+            eprintln!("ibus-openbangla: could not update candidate UI: {error}");
+            self.reset_ui();
+            return FALSE;
         }
         if action.handled {
             TRUE
@@ -495,20 +550,22 @@ impl EngineSession {
         }
     }
 
-    fn candidate_clicked(&mut self, index: c_uint) {
+    fn candidate_clicked(&mut self, index: c_uint) -> Option<String> {
         if self.destroyed || self.table.is_null() {
-            return;
+            return None;
         }
-        // The adapter sends the complete lookup table, so iBus click indices
-        // are absolute indices into Engine's suggestion list.
-        let candidate_count = self.engine.suggestions().len();
-        let original = match absolute_candidate_index(index as usize, candidate_count) {
-            Some(original) => original,
-            None => return,
+        let (cursor_pos, page_size) = unsafe {
+            (
+                ibus_lookup_table_get_cursor_pos(self.table) as usize,
+                ibus_lookup_table_get_page_size(self.table) as usize,
+            )
         };
-        if let Some(commit) = self.engine.commit_candidate(original) {
-            self.commit_text(&commit);
-        }
+        let suggestion_count = self.engine.suggestions().len();
+        let original =
+            paged_candidate_index(index as usize, cursor_pos, page_size, suggestion_count)?;
+        let commit = self.engine.commit_candidate(original)?;
+        self.commit_text(&commit);
+        Some(commit)
     }
 }
 
@@ -542,6 +599,39 @@ impl Drop for EngineSession {
             if !self.ibus_engine.is_null() {
                 g_object_unref(self.ibus_engine as *mut c_void);
                 self.ibus_engine = null_mut();
+            }
+        }
+    }
+}
+
+struct NativeObjectsGuard {
+    engine: *mut IBusEngine,
+    table: *mut IBusLookupTable,
+}
+
+impl NativeObjectsGuard {
+    fn new(engine: *mut IBusEngine, table: *mut IBusLookupTable) -> Self {
+        Self { engine, table }
+    }
+
+    fn disarm(&mut self) {
+        self.engine = null_mut();
+        self.table = null_mut();
+    }
+}
+
+impl Drop for NativeObjectsGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.engine.is_null() {
+                ibus_object_destroy(self.engine as *mut c_void);
+                g_object_unref(self.engine as *mut c_void);
+                self.engine = null_mut();
+            }
+            if !self.table.is_null() {
+                ibus_object_destroy(self.table as *mut c_void);
+                g_object_unref(self.table as *mut c_void);
+                self.table = null_mut();
             }
         }
     }
@@ -698,6 +788,49 @@ impl Drop for Runtime {
     }
 }
 
+struct CallbackGuard {
+    session: *mut EngineSession,
+    runtime: *mut Runtime,
+    runtime_alive: Arc<AtomicBool>,
+}
+
+impl CallbackGuard {
+    fn new(user_data: *mut c_void) -> Option<Self> {
+        let session = unsafe { session_from_ptr(user_data) }?;
+        let runtime = session.runtime;
+        let runtime_alive = session.runtime_alive.clone();
+        session.callback_depth += 1;
+        Some(Self {
+            session: user_data as *mut EngineSession,
+            runtime,
+            runtime_alive,
+        })
+    }
+}
+
+impl Drop for CallbackGuard {
+    fn drop(&mut self) {
+        if !self.runtime_alive.load(Ordering::SeqCst) {
+            return;
+        }
+        let runtime = match unsafe { runtime_from_ptr(self.runtime as *mut c_void) } {
+            Some(runtime) => runtime,
+            None => return,
+        };
+        if !runtime.sessions.contains(self.session) {
+            return;
+        }
+        let session = match unsafe { session_from_ptr(self.session as *mut c_void) } {
+            Some(session) => session,
+            None => return,
+        };
+        session.callback_depth -= 1;
+        if session.callback_depth == 0 && session.destroyed && session.destroy_source == 0 {
+            drop(runtime.sessions.remove(self.session));
+        }
+    }
+}
+
 unsafe extern "C" fn process_key_event_cb(
     _engine: *mut IBusEngine,
     keyval: c_uint,
@@ -705,6 +838,7 @@ unsafe extern "C" fn process_key_event_cb(
     state: c_uint,
     user_data: *mut c_void,
 ) -> c_int {
+    let _callback_guard = CallbackGuard::new(user_data);
     guard_bool(|| {
         let session = unsafe { session_from_ptr(user_data) };
         match session {
@@ -715,6 +849,7 @@ unsafe extern "C" fn process_key_event_cb(
 }
 
 unsafe extern "C" fn enable_cb(_engine: *mut IBusEngine, user_data: *mut c_void) {
+    let _callback_guard = CallbackGuard::new(user_data);
     guard_void(|| {
         if let Some(session) = unsafe { session_from_ptr(user_data) } {
             session.refresh_settings();
@@ -727,6 +862,7 @@ unsafe extern "C" fn disable_cb(_engine: *mut IBusEngine, _user_data: *mut c_voi
 }
 
 unsafe extern "C" fn focus_out_cb(_engine: *mut IBusEngine, user_data: *mut c_void) {
+    let _callback_guard = CallbackGuard::new(user_data);
     guard_void(|| {
         if let Some(session) = unsafe { session_from_ptr(user_data) } {
             session.focus_out();
@@ -741,9 +877,10 @@ unsafe extern "C" fn candidate_clicked_cb(
     _state: c_uint,
     user_data: *mut c_void,
 ) {
+    let _callback_guard = CallbackGuard::new(user_data);
     guard_void(|| {
         if let Some(session) = unsafe { session_from_ptr(user_data) } {
-            session.candidate_clicked(index);
+            let _ = session.candidate_clicked(index);
         }
     });
 }
@@ -780,6 +917,19 @@ unsafe extern "C" fn engine_destroy_cb(_engine: *mut IBusEngine, user_data: *mut
         };
         if source == 0 {
             eprintln!("ibus-openbangla: could not schedule engine session cleanup");
+            if session.callback_depth == 0 {
+                let runtime_ptr = session.runtime;
+                let session_ptr = user_data as *mut EngineSession;
+                if let Some(runtime) = unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) } {
+                    if runtime.alive.load(Ordering::SeqCst)
+                        && runtime.sessions.contains(session_ptr)
+                    {
+                        drop(runtime.sessions.remove(session_ptr));
+                    }
+                }
+            }
+            // A nested key/UI callback removes the session from CallbackGuard
+            // when its outermost callback exits.
         } else {
             session.destroy_source = source;
         }
@@ -851,28 +1001,27 @@ unsafe extern "C" fn create_engine_cb(
         if ibus_engine.is_null() {
             return null_mut();
         }
+        let mut native = NativeObjectsGuard::new(ibus_engine, null_mut());
         // Sink the new engine for the Rust session. The factory adds its own
         // reference when it accepts the returned object, so either owner can
         // release first without invalidating the other.
-        let ibus_engine =
-            unsafe { g_object_ref_sink(ibus_engine as *mut c_void) as *mut IBusEngine };
-        if ibus_engine.is_null() {
+        let sunk_engine = unsafe { g_object_ref_sink(ibus_engine as *mut c_void) };
+        if sunk_engine.is_null() {
             return null_mut();
         }
+        let ibus_engine = sunk_engine as *mut IBusEngine;
+        native.engine = ibus_engine;
         let table = unsafe { ibus_lookup_table_new(LOOKUP_PAGE_SIZE, 0, TRUE, TRUE) };
         if table.is_null() {
-            unsafe {
-                g_object_unref(ibus_engine as *mut c_void);
-            }
             return null_mut();
         }
-        if unsafe { g_object_ref_sink(table as *mut c_void) }.is_null() {
-            unsafe {
-                g_object_unref(table as *mut c_void);
-                g_object_unref(ibus_engine as *mut c_void);
-            }
+        native.table = table;
+        let sunk_table = unsafe { g_object_ref_sink(table as *mut c_void) };
+        if sunk_table.is_null() {
             return null_mut();
         }
+        let table = sunk_table as *mut IBusLookupTable;
+        native.table = table;
 
         let runtime_ptr = runtime as *mut Runtime;
         let session = Box::new(EngineSession::new(
@@ -884,6 +1033,7 @@ unsafe extern "C" fn create_engine_cb(
             runtime_ptr,
             runtime.alive.clone(),
         ));
+        native.disarm();
         session.update_orientation();
         let session_ptr = runtime.sessions.insert(session);
         let session_data = session_ptr as *mut c_void;
@@ -1096,6 +1246,7 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    use riti::suggestion::{Rank, Suggestion};
     use std::{
         process::Command,
         sync::{
@@ -1289,15 +1440,91 @@ mod tests {
         })
     }
 
-    #[test]
-    fn full_table_click_uses_the_absolute_candidate_index() {
-        let candidates: Vec<String> = (0..40).map(|index| format!("candidate-{index}")).collect();
-        let cursor = 20;
-        let visible_page_start = cursor;
-        let click = absolute_candidate_index(visible_page_start, candidates.len()).unwrap();
+    unsafe fn make_lookup_table(values: &[String], cursor: usize) -> *mut IBusLookupTable {
+        let table = ibus_lookup_table_new(LOOKUP_PAGE_SIZE, 0, TRUE, TRUE);
+        assert!(!table.is_null());
+        let table = g_object_ref_sink(table as *mut c_void) as *mut IBusLookupTable;
+        for value in values {
+            let value = CString::new(value.as_str()).unwrap();
+            let text = ibus_text_new_from_string(value.as_ptr());
+            assert!(!text.is_null());
+            ibus_lookup_table_append_candidate(table, text);
+        }
+        ibus_lookup_table_set_cursor_pos(table, cursor as c_uint);
+        table
+    }
 
-        assert_eq!(candidates[click], "candidate-20");
-        assert_eq!(absolute_candidate_index(40, candidates.len()), None);
+    unsafe fn adapter_session(
+        native_count: usize,
+        suggestion_count: usize,
+        cursor: usize,
+    ) -> EngineSession {
+        ibus_init();
+        let values: Vec<String> = (0..native_count)
+            .map(|index| format!("candidate-{index}"))
+            .collect();
+        let table = make_lookup_table(&values, cursor);
+        let mut config = Config::default();
+        assert!(config.set_layout_file_path("avro_phonetic"));
+        assert!(config.set_user_dir("/tmp"));
+        let mut session = EngineSession::new(
+            config,
+            Settings::default(),
+            null_mut(),
+            table,
+            CString::new("/test").unwrap(),
+            null_mut(),
+            Arc::new(AtomicBool::new(true)),
+        );
+        let ranks: Vec<Rank> = (0..suggestion_count)
+            .map(|index| Rank::First(format!("candidate-{index}")))
+            .collect();
+        let suggestion =
+            Suggestion::new("aux".to_owned(), "typed".to_owned(), &ranks, cursor, false);
+        session.engine.set_suggestion_for_test(suggestion);
+        session
+    }
+
+    #[test]
+    fn adapter_paged_clicks_use_the_native_page_base() {
+        unsafe {
+            let mut session = adapter_session(40, 40, 20);
+            assert_eq!(
+                session.candidate_clicked(0).as_deref(),
+                Some("candidate-20")
+            );
+        }
+        unsafe {
+            let mut session = adapter_session(40, 40, 20);
+            assert_eq!(
+                session.candidate_clicked(9).as_deref(),
+                Some("candidate-29")
+            );
+        }
+    }
+
+    #[test]
+    fn adapter_paged_clicks_reject_invalid_indices() {
+        unsafe {
+            let mut session = adapter_session(40, 40, 20);
+            assert_eq!(session.candidate_clicked(10), None);
+            assert_eq!(session.engine.suggestions().len(), 40);
+        }
+        unsafe {
+            let mut session = adapter_session(40, 20, 20);
+            assert_eq!(session.candidate_clicked(9), None);
+            assert_eq!(session.engine.suggestions().len(), 20);
+        }
+    }
+
+    #[test]
+    fn table_update_rejects_nul_without_skipping_candidates() {
+        unsafe {
+            let session = adapter_session(1, 1, 0);
+            let suggestions = vec!["ok".to_owned(), "bad\0candidate".to_owned()];
+            assert!(session.update_lookup_table(&suggestions, "aux", 0).is_err());
+            assert_eq!(ibus_lookup_table_get_number_of_candidates(session.table), 0);
+        }
     }
 
     #[test]
@@ -1342,6 +1569,28 @@ mod tests {
         unsafe {
             destroy_request_notify(request_ptr as *mut c_void);
         }
+    }
+
+    #[test]
+    fn failed_idle_cleanup_runs_at_callback_exit() {
+        let mut runtime = empty_runtime();
+        let session = Box::new(EngineSession::new(
+            runtime.config.clone(),
+            runtime.settings.clone(),
+            null_mut(),
+            null_mut(),
+            CString::new("/test").unwrap(),
+            &mut *runtime as *mut Runtime,
+            runtime.alive.clone(),
+        ));
+        let session_ptr = runtime.sessions.insert(session);
+        unsafe {
+            (&mut *session_ptr).destroyed = true;
+        }
+        {
+            let _guard = CallbackGuard::new(session_ptr as *mut c_void).unwrap();
+        }
+        assert_eq!(runtime.sessions.len(), 0);
     }
 
     #[test]

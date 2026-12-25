@@ -339,6 +339,11 @@ impl Engine {
         self.context.ongoing_input_session()
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_suggestion_for_test(&mut self, suggestion: Suggestion) {
+        self.set_suggestion(suggestion);
+    }
+
     fn set_suggestion(&mut self, suggestion: Suggestion) {
         self.selected_index = if suggestion.is_lonely() {
             0
