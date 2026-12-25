@@ -76,6 +76,20 @@ fn config_file(root: &Path) -> PathBuf {
     root.join("OpenBangla").join("Keyboard.conf")
 }
 
+fn running_as_root() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata("/proc/self")
+            .map(|metadata| metadata.uid() == 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 #[test]
 fn defaults_match_the_legacy_layout_and_options() {
     let _guard = env_lock();
@@ -175,7 +189,7 @@ fn save_round_trips_qsettings_keys() {
     settings.save().unwrap();
 
     let file = config_file(dir.path());
-    let contents = fs::read_to_string(file).unwrap();
+    let contents = fs::read_to_string(&file).unwrap();
     assert!(contents.contains("[layout]"));
     assert!(contents.contains("name=Probhat"));
     assert!(contents.contains("path=/tmp/Probhat.json"));
@@ -226,4 +240,124 @@ fn riti_config_uses_the_current_riti_api_and_legacy_options() {
         config.get_user_phonetic_autocorrect(),
         Paths::user_data_dir().join("autocorrect.json")
     );
+}
+
+#[test]
+fn qt5_fixture_loads_escaped_values_and_nested_keys() {
+    let _guard = env_lock();
+    let dir = TestDir::new("qt5-load");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let file = config_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, include_str!("fixtures/qt5-qsettings.conf")).unwrap();
+
+    let settings = Settings::load();
+
+    assert_eq!(settings.layout_name, "Avro Phonetic");
+    assert_eq!(
+        settings.layout_path,
+        PathBuf::from("/tmp/বাংলা;with,comma=equals.json")
+    );
+    assert_eq!(settings.top_bar_window_position, (12, 34));
+    assert_eq!(settings.layout_viewer_window_position, (56, 78));
+}
+
+#[test]
+fn save_uses_qt5_string_escaping() {
+    let _guard = env_lock();
+    let dir = TestDir::new("qt5-save");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let mut settings = Settings::load();
+    settings.layout_name = "বাংলা ; , = \" \\ \n".to_owned();
+    settings.layout_path = PathBuf::from("/tmp/বাংলা;with,comma=equals.json");
+
+    settings.save().unwrap();
+
+    let file = config_file(dir.path());
+    let contents = fs::read_to_string(&file).unwrap();
+    assert!(contents.contains(r#"name="\x9ac\x9be\x982\x9b2\x9be ; , = \" \\ \n""#));
+    assert!(contents.contains(r#"path="/tmp/\x9ac\x9be\x982\x9b2\x9be;with,comma=equals.json""#));
+
+    settings.layout_name = "\0\u{1}A\u{7}\u{8}\u{c}\n\r\t\u{b}".to_owned();
+    settings.save().unwrap();
+    let contents = fs::read_to_string(&file).unwrap();
+    assert!(contents.contains(r#"name=@String(\0\x1\x41\a\b\f\n\r\t\v)"#));
+}
+
+#[test]
+fn save_preserves_unknown_qsettings_entries() {
+    let _guard = env_lock();
+    let dir = TestDir::new("unknown");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let file = config_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, include_str!("fixtures/qt5-qsettings.conf")).unwrap();
+    let settings = Settings::load();
+
+    settings.save().unwrap();
+
+    let contents = fs::read_to_string(&file).unwrap();
+    assert!(contents.contains(r#"at=@@starts"#));
+    assert!(contents.contains(r#"controls=@String(\0\x1\x41\a\b\f\n\r\t\v)"#));
+    assert!(contents.contains(r#"equals="a=b;c,d""#));
+    assert!(contents.contains("key%20%3B%2C%3D%25%20%U09AC%U09BE%U0982%U09B2%U09BE=key value"));
+    assert!(contents.contains(r#"list=one, "two,with,commas", \x9ac\x9be\x982\x9b2\x9be"#));
+    assert!(contents.contains(r#"unicode="\x9ac\x9be\x982\x9b2\x9be ; , = \" \\ \n""#));
+}
+
+#[test]
+fn custom_avro_name_uses_the_saved_layout_path() {
+    let _guard = env_lock();
+    let dir = TestDir::new("custom-avro");
+    let xdg_data = dir.path().join("data");
+    let _env = EnvRestore::new(&[
+        ("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap())),
+        ("XDG_DATA_HOME", Some(xdg_data.to_str().unwrap())),
+        ("HOME", Some(dir.path().to_str().unwrap())),
+    ]);
+    let layout = dir.path().join("custom-avro.json");
+    fs::write(&layout, "{}\n").unwrap();
+    let file = config_file(dir.path());
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(
+        file,
+        format!(
+            "[layout]\nname=Avro Phonetic\npath={}\n",
+            layout.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+
+    let settings = Settings::load();
+    let config = settings.to_riti_config().unwrap();
+
+    assert_eq!(config.get_layout_file_path(), layout.to_str().unwrap());
+}
+
+#[test]
+fn failed_atomic_save_preserves_the_existing_file() {
+    if running_as_root() {
+        return;
+    }
+    let _guard = env_lock();
+    let dir = TestDir::new("atomic");
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
+    let file = config_file(dir.path());
+    let parent = file.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    let original = "[layout]\nname=Original\n";
+    fs::write(&file, original).unwrap();
+    let mut settings = Settings::load();
+    settings.layout_name = "Changed".to_owned();
+
+    let mut permissions = fs::metadata(parent).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(parent, permissions).unwrap();
+    let result = settings.save();
+    let mut permissions = fs::metadata(parent).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(parent, permissions).unwrap();
+
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }

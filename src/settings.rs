@@ -1,6 +1,33 @@
-use std::{collections::BTreeMap, env, fmt, fs, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    env, fmt, fs, io,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::paths::Paths;
+
+const KNOWN_KEYS: &[&str] = &[
+    "layout/name",
+    "layout/path",
+    "window/positions/TopBar",
+    "window/positions/LayoutViewer",
+    "settings/EnterKeyClosesPrevWin",
+    "settings/FixedLayout/ShowPrevWin",
+    "settings/FixedLayout/AutoVowelForm",
+    "settings/FixedLayout/AutoChandraPos",
+    "settings/FixedLayout/TraditionalKar",
+    "settings/FixedLayout/NumberPad",
+    "settings/FixedLayout/OldReph",
+    "settings/CandidateWin/Horizontal",
+    "settings/CandidateWin/Phonetic",
+    "settings/UpdateCheck",
+    "settings/PreviewWin/IncludeEnglishPhonetic",
+    "settings/PreviousUserDataRemains",
+];
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// An error encountered while reading or writing the settings file.
 #[derive(Debug)]
@@ -105,6 +132,10 @@ pub struct Settings {
     pub update_check: bool,
     pub include_english_prev_win: bool,
     pub previous_user_data_remains: bool,
+    // Unknown values stay encoded so QString lists and other Qt variants are
+    // not changed when a known setting is saved.
+    #[doc(hidden)]
+    pub unknown_entries: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -128,6 +159,7 @@ impl Default for Settings {
             update_check: true,
             include_english_prev_win: true,
             previous_user_data_remains: true,
+            unknown_entries: BTreeMap::new(),
         }
     }
 }
@@ -136,7 +168,8 @@ impl Settings {
     /// Load settings from the same per-user QSettings file as the C++ app.
     /// Missing or unreadable values retain the legacy defaults.
     pub fn load() -> Settings {
-        let values = read_qsettings_values();
+        let parsed = read_qsettings_values();
+        let values = parsed.values;
         let mut settings = Self::default();
 
         if let Some(value) = values.get("layout/name") {
@@ -210,6 +243,7 @@ impl Settings {
             "settings/PreviousUserDataRemains",
             settings.previous_user_data_remains,
         );
+        settings.unknown_entries = parsed.unknown_entries;
 
         settings
     }
@@ -220,76 +254,78 @@ impl Settings {
             .layout_path
             .to_str()
             .ok_or_else(|| SettingsError::InvalidPath(self.layout_path.clone()))?;
-        let mut output = String::new();
+        let mut entries = self.unknown_entries.clone();
+        entries.insert(
+            "layout/name".to_owned(),
+            encode_qt_variant_string(&self.layout_name),
+        );
+        entries.insert(
+            "layout/path".to_owned(),
+            encode_qt_variant_string(layout_path),
+        );
+        entries.insert(
+            "window/positions/TopBar".to_owned(),
+            point_string(self.top_bar_window_position),
+        );
+        entries.insert(
+            "window/positions/LayoutViewer".to_owned(),
+            point_string(self.layout_viewer_window_position),
+        );
+        entries.insert(
+            "settings/EnterKeyClosesPrevWin".to_owned(),
+            bool_string(self.enter_key_closes_prev_win),
+        );
+        entries.insert(
+            "settings/FixedLayout/ShowPrevWin".to_owned(),
+            bool_string(self.show_prev_win_fixed),
+        );
+        entries.insert(
+            "settings/FixedLayout/AutoVowelForm".to_owned(),
+            bool_string(self.auto_vowel_form_fixed),
+        );
+        entries.insert(
+            "settings/FixedLayout/AutoChandraPos".to_owned(),
+            bool_string(self.auto_chandra_pos_fixed),
+        );
+        entries.insert(
+            "settings/FixedLayout/TraditionalKar".to_owned(),
+            bool_string(self.traditional_kar_fixed),
+        );
+        entries.insert(
+            "settings/FixedLayout/NumberPad".to_owned(),
+            bool_string(self.number_pad_fixed),
+        );
+        entries.insert(
+            "settings/FixedLayout/OldReph".to_owned(),
+            bool_string(self.old_reph),
+        );
+        entries.insert(
+            "settings/CandidateWin/Horizontal".to_owned(),
+            bool_string(self.candidate_win_horizontal),
+        );
+        entries.insert(
+            "settings/CandidateWin/Phonetic".to_owned(),
+            bool_string(self.show_cw_phonetic),
+        );
+        entries.insert(
+            "settings/UpdateCheck".to_owned(),
+            bool_string(self.update_check),
+        );
+        entries.insert(
+            "settings/PreviewWin/IncludeEnglishPhonetic".to_owned(),
+            bool_string(self.include_english_prev_win),
+        );
+        entries.insert(
+            "settings/PreviousUserDataRemains".to_owned(),
+            bool_string(self.previous_user_data_remains),
+        );
 
-        write_group(
-            &mut output,
-            "layout",
-            &[
-                ("name", encode_string(&self.layout_name)),
-                ("path", encode_string(layout_path)),
-            ],
-        );
-        write_group(
-            &mut output,
-            "settings",
-            &[
-                (
-                    "EnterKeyClosesPrevWin",
-                    bool_string(self.enter_key_closes_prev_win),
-                ),
-                ("UpdateCheck", bool_string(self.update_check)),
-                (
-                    "PreviousUserDataRemains",
-                    bool_string(self.previous_user_data_remains),
-                ),
-            ],
-        );
-        write_group(
-            &mut output,
-            "settings/FixedLayout",
-            &[
-                ("ShowPrevWin", bool_string(self.show_prev_win_fixed)),
-                ("AutoVowelForm", bool_string(self.auto_vowel_form_fixed)),
-                ("AutoChandraPos", bool_string(self.auto_chandra_pos_fixed)),
-                ("TraditionalKar", bool_string(self.traditional_kar_fixed)),
-                ("NumberPad", bool_string(self.number_pad_fixed)),
-                ("OldReph", bool_string(self.old_reph)),
-            ],
-        );
-        write_group(
-            &mut output,
-            "settings/CandidateWin",
-            &[
-                ("Horizontal", bool_string(self.candidate_win_horizontal)),
-                ("Phonetic", bool_string(self.show_cw_phonetic)),
-            ],
-        );
-        write_group(
-            &mut output,
-            "settings/PreviewWin",
-            &[(
-                "IncludeEnglishPhonetic",
-                bool_string(self.include_english_prev_win),
-            )],
-        );
-        write_group(
-            &mut output,
-            "window/positions",
-            &[
-                ("TopBar", point_string(self.top_bar_window_position)),
-                (
-                    "LayoutViewer",
-                    point_string(self.layout_viewer_window_position),
-                ),
-            ],
-        );
-
+        let output = write_entries(&entries);
         let file = settings_file();
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(file, output)?;
+        atomic_write(&file, &output)?;
         Ok(())
     }
 
@@ -298,9 +334,13 @@ impl Settings {
         Paths::ensure_user_dirs()?;
         let mut config = riti::config::Config::default();
 
-        // Current riti identifies its built-in Avro method by this name. A
-        // filesystem path would select its fixed-layout implementation instead.
-        let layout = if self.layout_name == "Avro Phonetic" {
+        // Use riti's built-in name only for the bundled Avro layout. A user
+        // layout may have the same display name but a different saved path.
+        let bundled_avro_path = Paths::system_data_dir()
+            .join("layouts")
+            .join("avrophonetic.json");
+        let layout = if self.layout_name == "Avro Phonetic" && self.layout_path == bundled_avro_path
+        {
             "avro_phonetic".to_owned()
         } else {
             self.layout_path
@@ -345,6 +385,12 @@ impl Settings {
     }
 }
 
+#[derive(Default)]
+struct ParsedSettings {
+    values: BTreeMap<String, String>,
+    unknown_entries: BTreeMap<String, String>,
+}
+
 fn settings_file() -> PathBuf {
     let config_home = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
@@ -359,103 +405,423 @@ fn settings_file() -> PathBuf {
     config_home.join("OpenBangla").join("Keyboard.conf")
 }
 
-fn read_qsettings_values() -> BTreeMap<String, String> {
-    let contents = match fs::read_to_string(settings_file()) {
-        Ok(contents) => contents,
-        Err(_) => return BTreeMap::new(),
+fn read_qsettings_values() -> ParsedSettings {
+    let bytes = match fs::read(settings_file()) {
+        Ok(bytes) => bytes,
+        Err(_) => return ParsedSettings::default(),
     };
+    let contents = decode_file_bytes(&bytes);
     parse_qsettings(&contents)
 }
 
-fn parse_qsettings(contents: &str) -> BTreeMap<String, String> {
-    let mut values = BTreeMap::new();
-    let mut section = String::new();
+fn decode_file_bytes(bytes: &[u8]) -> String {
+    let bytes = if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
+        &bytes[3..]
+    } else {
+        bytes
+    };
+    match std::str::from_utf8(bytes) {
+        Ok(contents) => contents.to_owned(),
+        Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
+    }
+}
 
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+fn parse_qsettings(contents: &str) -> ParsedSettings {
+    let mut parsed = ParsedSettings::default();
+    let mut section = String::new();
+    let mut position = 0;
+
+    while let Some((start, end, equals)) = next_ini_line(contents, &mut position) {
+        let line = contents[start..end].trim();
+        if line.starts_with('#') {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') {
-            section = line[1..line.len() - 1].trim().to_owned();
+        if line.starts_with('[') {
+            if let Some(close) = line.find(']') {
+                let raw_section = line[1..close].trim();
+                if raw_section.eq_ignore_ascii_case("general") {
+                    section.clear();
+                } else if raw_section.eq_ignore_ascii_case("%general") {
+                    section = raw_section[1..].to_owned();
+                } else {
+                    section = decode_key(raw_section);
+                }
+            }
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        let Some(equals) = equals else {
             continue;
         };
-        let key = key.trim();
-        let full_key = if section.is_empty() || section == "General" {
-            key.to_owned()
+        let key_end = trim_end_spaces(contents, start, equals);
+        let key = decode_key(&contents[start..key_end]);
+        let full_key = if section.is_empty() {
+            key
         } else {
             format!("{section}/{key}")
         };
-        values.insert(full_key, decode_string(value.trim()));
+        let raw_value = &contents[equals + 1..end];
+        if KNOWN_KEYS.contains(&full_key.as_str()) {
+            parsed.values.insert(full_key, decode_qt_value(raw_value));
+        } else {
+            // Keep the original encoded value, including Qt string-list and
+            // variant representations that this crate does not interpret.
+            parsed
+                .unknown_entries
+                .insert(full_key, raw_value.to_owned());
+        }
     }
 
-    values
+    parsed
 }
 
-fn decode_string(value: &str) -> String {
-    if value.len() < 2 || !value.starts_with('"') || !value.ends_with('"') {
-        return value.to_owned();
+/// Return the next logical INI line, including quoted multiline values.
+/// The returned ranges exclude comments and the line terminator.
+fn next_ini_line(contents: &str, position: &mut usize) -> Option<(usize, usize, Option<usize>)> {
+    let bytes = contents.as_bytes();
+    while *position < bytes.len() {
+        while *position < bytes.len() && matches!(bytes[*position], b' ' | b'\t' | b'\n' | b'\r') {
+            *position += 1;
+        }
+        if *position >= bytes.len() {
+            return None;
+        }
+
+        let start = *position;
+        let mut index = start;
+        let mut in_quotes = false;
+        let mut equals = None;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'\\' => {
+                    index += 1;
+                    if index < bytes.len() {
+                        if matches!(bytes[index], b'\n' | b'\r') {
+                            let first = bytes[index];
+                            index += 1;
+                            if index < bytes.len()
+                                && ((first == b'\r' && bytes[index] == b'\n')
+                                    || (first == b'\n' && bytes[index] == b'\r'))
+                            {
+                                index += 1;
+                            }
+                        } else {
+                            index += 1;
+                        }
+                    }
+                }
+                b'"' => {
+                    in_quotes = !in_quotes;
+                    index += 1;
+                }
+                b'=' if !in_quotes && equals.is_none() => {
+                    equals = Some(index);
+                    index += 1;
+                }
+                b';' if !in_quotes => {
+                    while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
+                        index += 1;
+                    }
+                    break;
+                }
+                b'\n' | b'\r' if !in_quotes => break,
+                _ => index += 1,
+            }
+        }
+
+        let end = index;
+        if index < bytes.len() {
+            if bytes[index] == b'\r' {
+                index += 1;
+                if index < bytes.len() && bytes[index] == b'\n' {
+                    index += 1;
+                }
+            } else {
+                index += 1;
+            }
+        }
+        *position = index;
+        if end > start {
+            return Some((start, end, equals));
+        }
+    }
+    None
+}
+
+fn trim_end_spaces(contents: &str, start: usize, end: usize) -> usize {
+    let bytes = contents.as_bytes();
+    let mut end = end;
+    while end > start && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    end
+}
+
+fn decode_key(key: &str) -> String {
+    let bytes = key.as_bytes();
+    let mut units = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                units.push(u16::from(b'/'));
+                index += 1;
+            }
+            b'%' => {
+                let (digits, start) = if index + 1 < bytes.len() && bytes[index + 1] == b'U' {
+                    (4, index + 2)
+                } else {
+                    (2, index + 1)
+                };
+                if start + digits <= bytes.len()
+                    && bytes[start..start + digits]
+                        .iter()
+                        .all(|byte| byte.is_ascii_hexdigit())
+                {
+                    let mut value = 0u16;
+                    for byte in &bytes[start..start + digits] {
+                        value = (value << 4) | u16::from(hex_value(*byte));
+                    }
+                    units.push(value);
+                    index = start + digits;
+                } else {
+                    units.push(u16::from(b'%'));
+                    index += 1;
+                }
+            }
+            _ => {
+                let character = key[index..].chars().next().unwrap();
+                push_character(&mut units, character);
+                index += character.len_utf8();
+            }
+        }
+    }
+    String::from_utf16_lossy(&units)
+}
+
+fn encode_key(key: &str) -> String {
+    let mut encoded = String::new();
+    for unit in key.encode_utf16() {
+        if unit == u16::from(b'/') {
+            encoded.push('\\');
+        } else if unit <= 0x7f
+            && (char::from_u32(u32::from(unit))
+                .unwrap()
+                .is_ascii_alphanumeric()
+                || matches!(unit, 95 | 45 | 46))
+        {
+            encoded.push(char::from_u32(u32::from(unit)).unwrap());
+        } else if unit <= 0xff {
+            encoded.push_str(&format!("%{unit:02X}"));
+        } else {
+            encoded.push_str(&format!("%U{unit:04X}"));
+        }
+    }
+    encoded
+}
+
+fn decode_qt_value(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut index = 0;
+    skip_spaces(bytes, &mut index);
+    let mut current = Vec::new();
+    let mut items = Vec::new();
+    let mut in_quotes = false;
+    let mut current_value_is_quoted = false;
+    let mut is_list = false;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+                if index >= bytes.len() {
+                    break;
+                }
+                let escaped = bytes[index];
+                index += 1;
+                match escaped {
+                    b'a' => current.push(7),
+                    b'b' => current.push(8),
+                    b'f' => current.push(12),
+                    b'n' => current.push(u16::from(b'\n')),
+                    b'r' => current.push(u16::from(b'\r')),
+                    b't' => current.push(u16::from(b'\t')),
+                    b'v' => current.push(11),
+                    b'"' => current.push(u16::from(b'"')),
+                    b'?' => current.push(u16::from(b'?')),
+                    b'\'' => current.push(u16::from(b'\'')),
+                    b'\\' => current.push(u16::from(b'\\')),
+                    b'x' => {
+                        let mut value = 0u32;
+                        let mut digits = 0;
+                        while index < bytes.len() && bytes[index].is_ascii_hexdigit() {
+                            value = (value << 4) | u32::from(hex_value(bytes[index]));
+                            digits += 1;
+                            index += 1;
+                        }
+                        if digits > 0 {
+                            current.push(value as u16);
+                        }
+                    }
+                    b'0'..=b'7' => {
+                        let mut value = u32::from(escaped - b'0');
+                        while index < bytes.len() && matches!(bytes[index], b'0'..=b'7') {
+                            value = (value << 3) | u32::from(bytes[index] - b'0');
+                            index += 1;
+                        }
+                        current.push(value as u16);
+                    }
+                    b'\n' | b'\r' => {
+                        if index < bytes.len()
+                            && ((escaped == b'\r' && bytes[index] == b'\n')
+                                || (escaped == b'\n' && bytes[index] == b'\r'))
+                        {
+                            index += 1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            b'"' => {
+                in_quotes = !in_quotes;
+                current_value_is_quoted = true;
+                index += 1;
+                if !in_quotes {
+                    skip_spaces(bytes, &mut index);
+                }
+            }
+            b',' if !in_quotes => {
+                if !current_value_is_quoted {
+                    trim_trailing_spaces(&mut current);
+                }
+                if !is_list {
+                    is_list = true;
+                    items.clear();
+                }
+                items.push(String::from_utf16_lossy(&current));
+                current.clear();
+                current_value_is_quoted = false;
+                index += 1;
+                skip_spaces(bytes, &mut index);
+            }
+            _ => {
+                let character = raw[index..].chars().next().unwrap();
+                push_character(&mut current, character);
+                index += character.len_utf8();
+            }
+        }
     }
 
-    let mut decoded = String::new();
-    let mut chars = value[1..value.len() - 1].chars();
-    while let Some(character) = chars.next() {
-        if character != '\\' {
-            decoded.push(character);
+    if !current_value_is_quoted {
+        trim_trailing_spaces(&mut current);
+    }
+    items.push(String::from_utf16_lossy(&current));
+    let decoded = if is_list {
+        items.join(", ")
+    } else {
+        items.pop().unwrap_or_default()
+    };
+    decode_qt_variant(decoded)
+}
+
+fn decode_qt_variant(value: String) -> String {
+    if let Some(rest) = value.strip_prefix("@@") {
+        return format!("@{rest}");
+    }
+    if value.starts_with("@String(") && value.ends_with(')') {
+        return value[8..value.len() - 1].to_owned();
+    }
+    value
+}
+
+fn encode_qt_variant_string(value: &str) -> String {
+    let mut variant = String::new();
+    if value.contains('\0') {
+        variant.push_str("@String(");
+        variant.push_str(value);
+        variant.push(')');
+    } else {
+        if value.starts_with('@') {
+            variant.push('@');
+        }
+        variant.push_str(value);
+    }
+    encode_qt_string(&variant)
+}
+
+fn encode_qt_string(value: &str) -> String {
+    let mut needs_quotes = false;
+    let mut escape_next_if_digit = false;
+    let mut encoded = String::new();
+
+    for unit in value.encode_utf16() {
+        if matches!(unit, 59 | 44 | 61) {
+            needs_quotes = true;
+        }
+        if escape_next_if_digit && is_hex_digit(unit) {
+            encoded.push_str(&format!("\\x{unit:x}"));
             continue;
         }
-        match chars.next() {
-            Some('n') => decoded.push('\n'),
-            Some('r') => decoded.push('\r'),
-            Some('t') => decoded.push('\t'),
-            Some('\\') => decoded.push('\\'),
-            Some('"') => decoded.push('"'),
-            Some(other) => decoded.push(other),
-            None => decoded.push('\\'),
+        escape_next_if_digit = false;
+
+        match unit {
+            0 => {
+                encoded.push_str("\\0");
+                escape_next_if_digit = true;
+            }
+            7 => encoded.push_str("\\a"),
+            8 => encoded.push_str("\\b"),
+            12 => encoded.push_str("\\f"),
+            10 => encoded.push_str("\\n"),
+            13 => encoded.push_str("\\r"),
+            9 => encoded.push_str("\\t"),
+            11 => encoded.push_str("\\v"),
+            34 | 92 => {
+                encoded.push('\\');
+                encoded.push(char::from_u32(u32::from(unit)).unwrap());
+            }
+            _ if unit <= 0x1f || unit >= 0x7f => {
+                encoded.push_str(&format!("\\x{unit:x}"));
+                escape_next_if_digit = true;
+            }
+            _ => encoded.push(char::from_u32(u32::from(unit)).unwrap()),
         }
     }
-    decoded
+
+    if needs_quotes || encoded.starts_with(' ') || encoded.ends_with(' ') {
+        format!("\"{encoded}\"")
+    } else {
+        encoded
+    }
 }
 
-fn encode_string(value: &str) -> String {
-    let first_is_whitespace = value
-        .chars()
-        .next()
-        .map(char::is_whitespace)
-        .unwrap_or(false);
-    let last_is_whitespace = value
-        .chars()
-        .last()
-        .map(char::is_whitespace)
-        .unwrap_or(false);
-    let needs_quotes = value.is_empty()
-        || value.starts_with('@')
-        || first_is_whitespace
-        || last_is_whitespace
-        || value
-            .chars()
-            .any(|character| matches!(character, '\n' | '\r' | '\t' | '"' | '\\'));
+fn push_character(units: &mut Vec<u16>, character: char) {
+    let mut buffer = [0u16; 2];
+    units.extend_from_slice(character.encode_utf16(&mut buffer));
+}
 
-    if !needs_quotes {
-        return value.to_owned();
+fn skip_spaces(bytes: &[u8], index: &mut usize) {
+    while *index < bytes.len() && matches!(bytes[*index], b' ' | b'\t') {
+        *index += 1;
     }
+}
 
-    let mut encoded = String::from("\"");
-    for character in value.chars() {
-        match character {
-            '\\' => encoded.push_str("\\\\"),
-            '"' => encoded.push_str("\\\""),
-            '\n' => encoded.push_str("\\n"),
-            '\r' => encoded.push_str("\\r"),
-            '\t' => encoded.push_str("\\t"),
-            other => encoded.push(other),
-        }
+fn trim_trailing_spaces(units: &mut Vec<u16>) {
+    while units.last().is_some_and(|unit| matches!(*unit, 32 | 9)) {
+        units.pop();
     }
-    encoded.push('"');
-    encoded
+}
+
+fn is_hex_digit(unit: u16) -> bool {
+    matches!(unit, 48..=57 | 65..=70 | 97..=102)
+}
+
+fn hex_value(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        b'A'..=b'F' => byte - b'A' + 10,
+        _ => 0,
+    }
 }
 
 fn bool_value(values: &BTreeMap<String, String>, key: &str, default: bool) -> bool {
@@ -492,15 +858,76 @@ fn point_string(point: (i32, i32)) -> String {
     format!("@Point({} {})", point.0, point.1)
 }
 
-fn write_group(output: &mut String, group: &str, entries: &[(&str, String)]) {
-    if !output.is_empty() {
-        output.push('\n');
+fn write_entries(entries: &BTreeMap<String, String>) -> String {
+    let mut groups: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (full_key, value) in entries {
+        let (section, key) = match full_key.split_once('/') {
+            Some((section, key)) => (section, key),
+            None => ("", full_key.as_str()),
+        };
+        groups
+            .entry(section.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value.clone());
     }
-    output.push_str(&format!("[{group}]\n"));
-    for (key, value) in entries {
-        output.push_str(key);
-        output.push('=');
-        output.push_str(value);
-        output.push('\n');
+
+    let mut output = String::new();
+    for (section, entries) in groups {
+        if !output.is_empty() {
+            output.push('\n');
+        }
+        if section.is_empty() {
+            output.push_str("[General]\n");
+        } else if section.eq_ignore_ascii_case("general") {
+            output.push_str("[%General]\n");
+        } else {
+            output.push_str(&format!("[{}]\n", encode_key(&section)));
+        }
+        for (key, value) in entries {
+            output.push_str(&encode_key(&key));
+            output.push('=');
+            output.push_str(&value);
+            output.push('\n');
+        }
     }
+    output
+}
+
+fn atomic_write(file: &Path, contents: &str) -> io::Result<()> {
+    let parent = file.parent().unwrap_or_else(|| Path::new("."));
+    let name = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("settings");
+
+    for _ in 0..128 {
+        let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.{}.{id}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(mut handle) => {
+                let result = (|| -> io::Result<()> {
+                    handle.write_all(contents.as_bytes())?;
+                    handle.sync_all()?;
+                    drop(handle);
+                    fs::rename(&temporary, file)?;
+                    Ok(())
+                })();
+                if result.is_err() {
+                    let _ = fs::remove_file(&temporary);
+                }
+                return result;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a temporary settings file",
+    ))
 }
