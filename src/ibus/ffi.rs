@@ -40,6 +40,9 @@ const FALSE: c_int = 0;
 const TRUE: c_int = 1;
 const ORIENTATION_HORIZONTAL: c_int = 0;
 const ORIENTATION_VERTICAL: c_int = 1;
+const LOOKUP_PAGE_SIZE: c_uint = 10;
+const G_PRIORITY_DEFAULT_IDLE: c_int = 200;
+const G_SIGNAL_MATCH_FUNC_DATA: c_int = (1 << 3) | (1 << 4);
 
 #[repr(C)]
 struct IBusBus {
@@ -132,6 +135,9 @@ extern "C" {
     fn ibus_lookup_table_clear(table: *mut IBusLookupTable);
     fn ibus_lookup_table_append_candidate(table: *mut IBusLookupTable, text: *mut IBusText);
     fn ibus_lookup_table_set_cursor_pos(table: *mut IBusLookupTable, cursor_pos: c_uint);
+    fn ibus_lookup_table_get_cursor_pos(table: *mut IBusLookupTable) -> c_uint;
+    fn ibus_lookup_table_get_page_size(table: *mut IBusLookupTable) -> c_uint;
+    fn ibus_lookup_table_get_number_of_candidates(table: *mut IBusLookupTable) -> c_uint;
     fn ibus_lookup_table_set_orientation(table: *mut IBusLookupTable, orientation: c_int);
 
     fn ibus_text_new_from_string(text: *const c_char) -> *mut IBusText;
@@ -171,15 +177,107 @@ extern "C" {
         connect_flags: c_int,
     ) -> c_ulong;
     fn g_object_ref_sink(object: *mut c_void) -> *mut c_void;
+    fn g_object_unref(object: *mut c_void);
+    fn g_signal_handlers_disconnect_matched(
+        instance: *mut c_void,
+        mask: c_int,
+        signal_id: c_uint,
+        detail: c_uint,
+        closure: *mut c_void,
+        function: *const c_void,
+        data: *mut c_void,
+    ) -> c_uint;
 }
 
-// Boxed sessions keep callback user_data addresses stable when the vector grows.
+#[link(name = "glib-2.0")]
+extern "C" {
+    fn g_idle_add(priority: c_int, function: *const c_void, data: *mut c_void) -> c_uint;
+    fn g_source_remove(source_id: c_uint) -> c_int;
+}
+
+/// Translate a click index from the table emitted by the fast iBus update to
+/// an index in the original, complete suggestion list.
+fn original_candidate_index(
+    click_index: usize,
+    cursor_pos: usize,
+    page_size: usize,
+    candidate_count: usize,
+) -> Option<usize> {
+    if page_size == 0 || candidate_count == 0 || cursor_pos >= candidate_count {
+        return None;
+    }
+
+    // ibus_engine_update_lookup_table_fast sends the complete table when it
+    // has fewer than four pages. In that case click indices are already
+    // absolute indices into the original suggestion list.
+    if candidate_count < page_size.saturating_mul(4) {
+        return if click_index < candidate_count {
+            Some(click_index)
+        } else {
+            None
+        };
+    }
+
+    // The fast path sends the previous, current, and next pages. When the
+    // cursor is beyond the first page, the previous page is included, so the
+    // rebased table starts one page before the cursor's current page.
+    let current_page_begin = (cursor_pos / page_size).checked_mul(page_size)?;
+    let table_begin = if cursor_pos >= page_size {
+        current_page_begin.checked_sub(page_size)?
+    } else {
+        current_page_begin
+    };
+    let original = table_begin.checked_add(click_index)?;
+    if original < candidate_count {
+        Some(original)
+    } else {
+        None
+    }
+}
+
+// Boxes keep callback user_data addresses stable when the vector grows.
 #[allow(clippy::vec_box)]
+struct SessionStore<T> {
+    sessions: Vec<Box<T>>,
+}
+
+impl<T> SessionStore<T> {
+    fn new() -> Self {
+        Self {
+            sessions: Vec::new(),
+        }
+    }
+
+    fn insert(&mut self, mut session: Box<T>) -> *mut T {
+        let ptr = &mut *session as *mut T;
+        self.sessions.push(session);
+        ptr
+    }
+
+    fn remove(&mut self, ptr: *const T) -> Option<Box<T>> {
+        let index = self
+            .sessions
+            .iter()
+            .position(|session| std::ptr::eq(&**session, ptr))?;
+        Some(self.sessions.remove(index))
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.sessions.len()
+    }
+
+    fn clear(&mut self) {
+        self.sessions.clear();
+    }
+}
+
 struct Runtime {
     config: Config,
     settings: Settings,
     bus: *mut IBusBus,
-    sessions: Vec<Box<EngineSession>>,
+    factory: *mut IBusFactory,
+    sessions: SessionStore<EngineSession>,
     next_id: c_uint,
 }
 
@@ -188,6 +286,9 @@ struct EngineSession {
     settings: Settings,
     ibus_engine: *mut IBusEngine,
     table: *mut IBusLookupTable,
+    runtime: *mut Runtime,
+    destroyed: bool,
+    destroy_source: c_uint,
     // iBus duplicates the path, but retaining it also covers implementations
     // which retain the pointer for the lifetime of the engine object.
     _object_path: CString,
@@ -200,6 +301,7 @@ impl EngineSession {
         ibus_engine: *mut IBusEngine,
         table: *mut IBusLookupTable,
         object_path: CString,
+        runtime: *mut Runtime,
     ) -> Self {
         let mut engine = Engine::new(config);
         engine.set_candidate_horizontal(settings.candidate_win_horizontal);
@@ -209,6 +311,9 @@ impl EngineSession {
             settings,
             ibus_engine,
             table,
+            runtime,
+            destroyed: false,
+            destroy_source: 0,
             _object_path: object_path,
         }
     }
@@ -226,6 +331,9 @@ impl EngineSession {
     }
 
     fn refresh_settings(&mut self) {
+        if self.destroyed {
+            return;
+        }
         let settings = Settings::load();
         if let Err(error) = self.apply_settings(settings) {
             eprintln!("ibus-openbangla: could not refresh settings: {error}");
@@ -233,7 +341,7 @@ impl EngineSession {
     }
 
     fn update_orientation(&self) {
-        if self.table.is_null() {
+        if self.destroyed || self.table.is_null() {
             return;
         }
         let orientation = if self.settings.candidate_win_horizontal {
@@ -247,6 +355,9 @@ impl EngineSession {
     }
 
     fn hide_candidate_ui(&self) {
+        if self.destroyed {
+            return;
+        }
         unsafe {
             if !self.table.is_null() {
                 ibus_lookup_table_clear(self.table);
@@ -259,6 +370,9 @@ impl EngineSession {
     }
 
     fn reset_ui(&self) {
+        if self.destroyed {
+            return;
+        }
         self.hide_candidate_ui();
         if !self.ibus_engine.is_null() {
             unsafe {
@@ -268,7 +382,7 @@ impl EngineSession {
     }
 
     fn update_preedit(&self, value: &str) {
-        if self.ibus_engine.is_null() {
+        if self.destroyed || self.ibus_engine.is_null() {
             return;
         }
         let value = match CString::new(value) {
@@ -286,7 +400,7 @@ impl EngineSession {
     }
 
     fn update_lookup_table(&self, suggestions: &[String], auxiliary: &str, selected: usize) {
-        if self.ibus_engine.is_null() || self.table.is_null() {
+        if self.destroyed || self.ibus_engine.is_null() || self.table.is_null() {
             return;
         }
         let auxiliary = match CString::new(auxiliary) {
@@ -316,6 +430,9 @@ impl EngineSession {
     }
 
     fn update_ui(&mut self) {
+        if self.destroyed {
+            return;
+        }
         let suggestions = self.engine.suggestions();
         let auxiliary = self.engine.auxiliary_text();
         let preedit = self.engine.preedit();
@@ -335,6 +452,9 @@ impl EngineSession {
     }
 
     fn commit_text(&self, value: &str) {
+        if self.destroyed {
+            return;
+        }
         if !self.ibus_engine.is_null() {
             if let Ok(value) = CString::new(value) {
                 unsafe {
@@ -349,6 +469,9 @@ impl EngineSession {
     }
 
     fn handle_key(&mut self, keyval: c_uint, state: c_uint) -> c_int {
+        if self.destroyed {
+            return FALSE;
+        }
         let is_release = state & RELEASE_MASK != 0;
         if !is_release && !self.engine.ongoing_input_session() {
             self.refresh_settings();
@@ -371,6 +494,9 @@ impl EngineSession {
     }
 
     fn focus_out(&mut self) {
+        if self.destroyed {
+            return;
+        }
         if self.engine.ongoing_input_session() {
             self.engine.reset();
             self.reset_ui();
@@ -378,8 +504,67 @@ impl EngineSession {
     }
 
     fn candidate_clicked(&mut self, index: c_uint) {
-        if let Some(commit) = self.engine.commit_candidate(index as usize) {
+        if self.destroyed || self.table.is_null() {
+            return;
+        }
+        let (cursor_pos, page_size, candidate_count) = unsafe {
+            (
+                ibus_lookup_table_get_cursor_pos(self.table) as usize,
+                ibus_lookup_table_get_page_size(self.table) as usize,
+                ibus_lookup_table_get_number_of_candidates(self.table) as usize,
+            )
+        };
+        let original = match original_candidate_index(
+            index as usize,
+            cursor_pos,
+            page_size,
+            candidate_count,
+        ) {
+            Some(original) => original,
+            None => return,
+        };
+        if let Some(commit) = self.engine.commit_candidate(original) {
             self.commit_text(&commit);
+        }
+    }
+}
+
+impl Drop for EngineSession {
+    fn drop(&mut self) {
+        if self.destroy_source != 0 {
+            unsafe {
+                g_source_remove(self.destroy_source);
+            }
+            self.destroy_source = 0;
+        }
+        if !self.ibus_engine.is_null() {
+            disconnect_session_callbacks(
+                self.ibus_engine,
+                self as *mut EngineSession as *mut c_void,
+            );
+        }
+        unsafe {
+            if !self.table.is_null() {
+                g_object_unref(self.table as *mut c_void);
+                self.table = null_mut();
+            }
+            if !self.ibus_engine.is_null() {
+                g_object_unref(self.ibus_engine as *mut c_void);
+                self.ibus_engine = null_mut();
+            }
+        }
+    }
+}
+
+struct ComponentGuard(*mut IBusComponent);
+
+impl Drop for ComponentGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                g_object_unref(self.0 as *mut c_void);
+            }
+            self.0 = null_mut();
         }
     }
 }
@@ -445,6 +630,69 @@ fn connect_signal(
     }
 }
 
+fn disconnect_signal(instance: *mut c_void, callback: *const c_void, data: *mut c_void) {
+    unsafe {
+        g_signal_handlers_disconnect_matched(
+            instance,
+            G_SIGNAL_MATCH_FUNC_DATA,
+            0,
+            0,
+            null_mut(),
+            callback,
+            data,
+        );
+    }
+}
+
+fn disconnect_session_callbacks(engine: *mut IBusEngine, data: *mut c_void) {
+    let callbacks = [
+        process_key_event_cb as *const c_void,
+        enable_cb as *const c_void,
+        disable_cb as *const c_void,
+        focus_out_cb as *const c_void,
+        candidate_clicked_cb as *const c_void,
+        engine_destroy_cb as *const c_void,
+    ];
+    for callback in callbacks {
+        disconnect_signal(engine as *mut c_void, callback, data);
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let runtime_data = self as *mut Runtime as *mut c_void;
+        if !self.factory.is_null() {
+            disconnect_signal(
+                self.factory as *mut c_void,
+                create_engine_cb as *const c_void,
+                runtime_data,
+            );
+        }
+        if !self.bus.is_null() {
+            disconnect_signal(
+                self.bus as *mut c_void,
+                disconnected_cb as *const c_void,
+                null_mut(),
+            );
+        }
+
+        // Each session disconnects its own callbacks before releasing its
+        // native references. The factory and bus are released afterwards so
+        // no callback can refer to this Runtime during teardown.
+        self.sessions.clear();
+        unsafe {
+            if !self.factory.is_null() {
+                g_object_unref(self.factory as *mut c_void);
+                self.factory = null_mut();
+            }
+            if !self.bus.is_null() {
+                g_object_unref(self.bus as *mut c_void);
+                self.bus = null_mut();
+            }
+        }
+    }
+}
+
 unsafe extern "C" fn process_key_event_cb(
     _engine: *mut IBusEngine,
     keyval: c_uint,
@@ -495,6 +743,53 @@ unsafe extern "C" fn candidate_clicked_cb(
     });
 }
 
+unsafe extern "C" fn engine_destroy_cb(_engine: *mut IBusEngine, user_data: *mut c_void) {
+    guard_void(|| {
+        let session = match unsafe { session_from_ptr(user_data) } {
+            Some(session) => session,
+            None => return,
+        };
+        if session.destroyed {
+            return;
+        }
+        session.destroyed = true;
+
+        // Do not free the Rust session inside the destroy emission. A key or
+        // UI callback may still be on the stack; the idle callback runs after
+        // that stack has unwound and removes the session instead.
+        let source = unsafe {
+            g_idle_add(
+                G_PRIORITY_DEFAULT_IDLE,
+                session_destroy_idle_cb as *const c_void,
+                user_data,
+            )
+        };
+        if source == 0 {
+            eprintln!("ibus-openbangla: could not schedule engine session cleanup");
+        } else {
+            session.destroy_source = source;
+        }
+    });
+}
+
+unsafe extern "C" fn session_destroy_idle_cb(user_data: *mut c_void) -> c_int {
+    guard_bool(|| {
+        let runtime_ptr = match unsafe { session_from_ptr(user_data) } {
+            Some(session) if session.destroyed => {
+                session.destroy_source = 0;
+                session.runtime
+            }
+            _ => return FALSE,
+        };
+        let runtime = match unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) } {
+            Some(runtime) => runtime,
+            None => return FALSE,
+        };
+        drop(runtime.sessions.remove(user_data as *mut EngineSession));
+        FALSE
+    })
+}
+
 unsafe extern "C" fn create_engine_cb(
     _factory: *mut IBusFactory,
     engine_name: *const c_char,
@@ -524,24 +819,40 @@ unsafe extern "C" fn create_engine_cb(
         if ibus_engine.is_null() {
             return null_mut();
         }
-        let table = unsafe { ibus_lookup_table_new(10, 0, TRUE, TRUE) };
+        // Sink the new engine for the Rust session. The factory adds its own
+        // reference when it accepts the returned object, so either owner can
+        // release first without invalidating the other.
+        let ibus_engine =
+            unsafe { g_object_ref_sink(ibus_engine as *mut c_void) as *mut IBusEngine };
+        if ibus_engine.is_null() {
+            return null_mut();
+        }
+        let table = unsafe { ibus_lookup_table_new(LOOKUP_PAGE_SIZE, 0, TRUE, TRUE) };
         if table.is_null() {
+            unsafe {
+                g_object_unref(ibus_engine as *mut c_void);
+            }
             return null_mut();
         }
         if unsafe { g_object_ref_sink(table as *mut c_void) }.is_null() {
+            unsafe {
+                g_object_unref(table as *mut c_void);
+                g_object_unref(ibus_engine as *mut c_void);
+            }
             return null_mut();
         }
 
-        let mut session = Box::new(EngineSession::new(
+        let runtime_ptr = runtime as *mut Runtime;
+        let session = Box::new(EngineSession::new(
             runtime.config.clone(),
             runtime.settings.clone(),
             ibus_engine,
             table,
             object_path,
+            runtime_ptr,
         ));
         session.update_orientation();
-        let session_ptr = &mut *session as *mut EngineSession;
-        runtime.sessions.push(session);
+        let session_ptr = runtime.sessions.insert(session);
         let session_data = session_ptr as *mut c_void;
 
         connect_signal(
@@ -572,6 +883,12 @@ unsafe extern "C" fn create_engine_cb(
             ibus_engine as *mut c_void,
             b"candidate-clicked\0",
             candidate_clicked_cb as *const c_void,
+            session_data,
+        );
+        connect_signal(
+            ibus_engine as *mut c_void,
+            b"destroy\0",
+            engine_destroy_cb as *const c_void,
             session_data,
         );
         ibus_engine
@@ -617,6 +934,11 @@ fn register_component(bus: *mut IBusBus, keepalive: &mut Vec<CString>) -> Result
     if component.is_null() {
         return Err(ffi_error("could not create the iBus component"));
     }
+    let component = unsafe { g_object_ref_sink(component as *mut c_void) as *mut IBusComponent };
+    if component.is_null() {
+        return Err(ffi_error("could not sink the iBus component"));
+    }
+    let _component = ComponentGuard(component);
 
     let engine_strings = vec![
         CString::new("OpenBangla").unwrap(),
@@ -682,7 +1004,19 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
     if bus.is_null() {
         return Err(ffi_error("could not connect to the iBus bus"));
     }
-    let connection = unsafe { ibus_bus_get_connection(bus) };
+    // These strings are used by component registration and the asynchronous
+    // global-engine request. Declare them before Runtime so Runtime is dropped
+    // first during both normal shutdown and startup errors.
+    let mut keepalive = Vec::new();
+    let mut runtime = Box::new(Runtime {
+        config,
+        settings,
+        bus,
+        factory: null_mut(),
+        sessions: SessionStore::new(),
+        next_id: 0,
+    });
+    let connection = unsafe { ibus_bus_get_connection(runtime.bus) };
     if connection.is_null() {
         return Err(ffi_error("the iBus bus has no D-Bus connection"));
     }
@@ -690,14 +1024,11 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
     if factory.is_null() {
         return Err(ffi_error("could not create the iBus factory"));
     }
-
-    let mut runtime = Box::new(Runtime {
-        config,
-        settings,
-        bus,
-        sessions: Vec::new(),
-        next_id: 0,
-    });
+    let factory = unsafe { g_object_ref_sink(factory as *mut c_void) as *mut IBusFactory };
+    if factory.is_null() {
+        return Err(ffi_error("could not sink the iBus factory"));
+    }
+    runtime.factory = factory;
     let runtime_ptr = &mut *runtime as *mut Runtime;
     connect_signal(
         bus as *mut c_void,
@@ -712,9 +1043,6 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
         runtime_ptr as *mut c_void,
     );
 
-    // These strings are used by component registration and the asynchronous
-    // global-engine request. Keep them alive until `ibus_main` returns.
-    let mut keepalive = Vec::new();
     if ibus_mode {
         let name = CString::new("org.freedesktop.IBus.OpenBangla").unwrap();
         if unsafe { ibus_bus_request_name(bus, name.as_ptr(), 0) } == 0 {
@@ -729,4 +1057,59 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
         ibus_main();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{original_candidate_index, SessionStore};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    #[test]
+    fn page_two_rebased_click_selects_the_original_candidate() {
+        let candidates: Vec<String> = (0..40).map(|index| format!("candidate-{index}")).collect();
+        let original = original_candidate_index(10, 20, 10, candidates.len()).unwrap();
+
+        assert_eq!(candidates[original], "candidate-20");
+        assert_ne!(candidates[original], "candidate-10");
+    }
+
+    #[test]
+    fn unpaged_tables_and_invalid_clicks_are_handled() {
+        assert_eq!(original_candidate_index(15, 15, 10, 20), Some(15));
+        assert_eq!(original_candidate_index(20, 15, 10, 20), None);
+        assert_eq!(original_candidate_index(30, 20, 10, 40), None);
+        assert_eq!(original_candidate_index(0, 0, 0, 40), None);
+    }
+
+    #[test]
+    fn session_store_removes_and_drops_only_the_requested_session() {
+        struct Tracked(Arc<AtomicUsize>);
+
+        impl Drop for Tracked {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let mut store = SessionStore::new();
+        let first = store.insert(Box::new(Tracked(drops.clone())));
+        for _ in 0..8 {
+            store.insert(Box::new(Tracked(drops.clone())));
+        }
+        assert_eq!(store.len(), 9);
+
+        let removed = store.remove(first).expect("first session should exist");
+        assert_eq!(store.len(), 8);
+        drop(removed);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert!(store.remove(first).is_none());
+
+        store.clear();
+        assert_eq!(store.len(), 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 9);
+    }
 }
