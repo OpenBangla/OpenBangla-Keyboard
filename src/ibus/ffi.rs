@@ -294,6 +294,7 @@ struct Runtime {
     alive: Arc<AtomicBool>,
     bus: *mut IBusBus,
     factory: *mut IBusFactory,
+    factory_callback_id: usize,
     sessions: SessionStore<EngineSession>,
     next_id: c_uint,
 }
@@ -322,7 +323,8 @@ struct DestroyRequest {
 }
 
 // Native signal data is an opaque, monotonically increasing ID rather than a
-// pointer to a session. Looking up the ID never dereferences stale user_data.
+// pointer to a session or runtime. Looking up the ID never dereferences stale
+// user_data. A zero session ID denotes a runtime-only factory callback.
 struct CallbackContext {
     runtime: usize,
     session: usize,
@@ -341,13 +343,18 @@ fn callback_user_data(id: usize) -> *mut c_void {
     id as *mut c_void
 }
 
-fn attach_callback(runtime: &mut Runtime, session: *mut EngineSession) -> usize {
+fn register_callback(runtime: &mut Runtime, session: *mut EngineSession) -> usize {
     let id = NEXT_CALLBACK_ID.fetch_add(1, Ordering::Relaxed);
+    let session_id = if session.is_null() {
+        0
+    } else {
+        unsafe { (*session).id }
+    };
     let context = Arc::new(CallbackContext {
         runtime: runtime as *mut Runtime as usize,
         session: session as usize,
         runtime_id: runtime.id,
-        session_id: unsafe { (*session).id },
+        session_id,
         runtime_alive: runtime.alive.clone(),
         active: AtomicBool::new(true),
     });
@@ -355,9 +362,21 @@ fn attach_callback(runtime: &mut Runtime, session: *mut EngineSession) -> usize 
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(id, context);
-    unsafe {
-        (*session).callback_id = id;
+    if !session.is_null() {
+        unsafe {
+            (*session).callback_id = id;
+        }
     }
+    id
+}
+
+fn attach_callback(runtime: &mut Runtime, session: *mut EngineSession) -> usize {
+    register_callback(runtime, session)
+}
+
+fn attach_runtime_callback(runtime: &mut Runtime) -> usize {
+    let id = register_callback(runtime, null_mut());
+    runtime.factory_callback_id = id;
     id
 }
 
@@ -855,12 +874,14 @@ fn disconnect_session_callbacks(engine: *mut IBusEngine, data: *mut c_void) {
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.alive.store(false, Ordering::SeqCst);
-        let runtime_data = self as *mut Runtime as *mut c_void;
-        if !self.factory.is_null() {
+        let callback_data = callback_user_data(self.factory_callback_id);
+        unregister_callback(self.factory_callback_id);
+        self.factory_callback_id = 0;
+        if !self.factory.is_null() && !callback_data.is_null() {
             disconnect_signal(
                 self.factory as *mut c_void,
                 create_engine_cb as *const c_void,
-                runtime_data,
+                callback_data,
             );
         }
         if !self.bus.is_null() {
@@ -901,6 +922,9 @@ impl CallbackGuard {
         // The lookup uses only the opaque ID. In particular, do not turn
         // user_data into a session reference before validating its lifetime.
         let context = callback_context(user_data)?;
+        if context.session == 0 {
+            return None;
+        }
         if !context.active.load(Ordering::SeqCst) || !context.runtime_alive.load(Ordering::SeqCst) {
             return None;
         }
@@ -931,10 +955,40 @@ impl CallbackGuard {
             runtime: runtime_ptr,
         })
     }
+
+    fn new_runtime(user_data: *mut c_void) -> Option<Self> {
+        // Factory callbacks run before a session exists. They use the same
+        // opaque registry and runtime-liveness checks, but have no session to
+        // check for membership yet.
+        let context = callback_context(user_data)?;
+        if context.session != 0 {
+            return None;
+        }
+        if !context.active.load(Ordering::SeqCst) || !context.runtime_alive.load(Ordering::SeqCst) {
+            return None;
+        }
+
+        let runtime_ptr = context.runtime as *mut Runtime;
+        if runtime_ptr.is_null() {
+            return None;
+        }
+        let runtime = unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) }?;
+        if !runtime.alive.load(Ordering::SeqCst) || runtime.id != context.runtime_id {
+            return None;
+        }
+        Some(Self {
+            context,
+            session: null_mut(),
+            runtime: runtime_ptr,
+        })
+    }
 }
 
 impl Drop for CallbackGuard {
     fn drop(&mut self) {
+        if self.session.is_null() {
+            return;
+        }
         if !self.context.runtime_alive.load(Ordering::SeqCst) {
             return;
         }
@@ -1127,8 +1181,11 @@ unsafe extern "C" fn create_engine_cb(
         if engine_name.is_null() {
             return null_mut();
         }
-        let runtime = unsafe { runtime_from_ptr(user_data) };
-        let runtime = match runtime {
+        let callback_guard = match CallbackGuard::new_runtime(user_data) {
+            Some(guard) => guard,
+            None => return null_mut(),
+        };
+        let runtime = match unsafe { runtime_from_ptr(callback_guard.runtime as *mut c_void) } {
             Some(runtime) => runtime,
             None => return null_mut(),
         };
@@ -1345,6 +1402,7 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
         alive: Arc::new(AtomicBool::new(true)),
         bus,
         factory: null_mut(),
+        factory_callback_id: 0,
         sessions: SessionStore::new(),
         next_id: 0,
     });
@@ -1361,7 +1419,8 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
         return Err(ffi_error("could not sink the iBus factory"));
     }
     runtime.factory = factory;
-    let runtime_ptr = &mut *runtime as *mut Runtime;
+    let callback_id = attach_runtime_callback(&mut runtime);
+    let callback_data = callback_user_data(callback_id);
     connect_signal(
         bus as *mut c_void,
         b"disconnected\0",
@@ -1372,7 +1431,7 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
         factory as *mut c_void,
         b"create-engine\0",
         create_engine_cb as *const c_void,
-        runtime_ptr as *mut c_void,
+        callback_data,
     );
 
     if ibus_mode {
@@ -1592,6 +1651,7 @@ mod tests {
             alive: Arc::new(AtomicBool::new(true)),
             bus: null_mut(),
             factory: null_mut(),
+            factory_callback_id: 0,
             sessions: SessionStore::new(),
             next_id: 0,
         })
@@ -1878,13 +1938,30 @@ mod tests {
     }
 
     #[test]
+    fn late_create_engine_callback_after_runtime_teardown_is_ignored() {
+        let engine_name = CString::new("OpenBangla").unwrap();
+        let callback_data = {
+            let mut runtime = empty_runtime();
+            let callback_id = attach_runtime_callback(&mut runtime);
+            let callback_data = callback_user_data(callback_id);
+            assert!(CallbackGuard::new_runtime(callback_data).is_some());
+            assert!(CallbackGuard::new(callback_data).is_none());
+            callback_data
+        };
+
+        // The runtime and its native objects are gone. The callback must use
+        // the registry/liveness guard and return without touching either one.
+        assert!(callback_context(callback_data).is_none());
+        let engine = unsafe { create_engine_cb(null_mut(), engine_name.as_ptr(), callback_data) };
+        assert!(engine.is_null());
+    }
+
+    #[test]
     #[ignore = "requires a private D-Bus and native iBus lifecycle support"]
     fn engine_destroy_callback_removes_session_and_releases_native_objects() {
         let _guard = bus_lock();
-        let Some(bus) = PrivateBus::new() else {
-            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
-            return;
-        };
+        let bus = PrivateBus::new()
+            .expect("private D-Bus setup unavailable for native iBus lifecycle test");
         unsafe {
             let mut runtime = empty_runtime();
             let mut engine_finalized: *mut c_void = null_mut();
@@ -1918,10 +1995,8 @@ mod tests {
     #[ignore = "requires a private D-Bus and native iBus lifecycle support"]
     fn runtime_teardown_cancels_pending_destroy_request() {
         let _guard = bus_lock();
-        let Some(bus) = PrivateBus::new() else {
-            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
-            return;
-        };
+        let bus = PrivateBus::new()
+            .expect("private D-Bus setup unavailable for native iBus lifecycle test");
         unsafe {
             let mut runtime = empty_runtime();
             let mut engine_finalized: *mut c_void = null_mut();
@@ -1953,10 +2028,8 @@ mod tests {
     #[ignore = "requires a private D-Bus and native iBus lifecycle support"]
     fn runtime_teardown_destroys_engine_and_factory_services() {
         let _guard = bus_lock();
-        let Some(bus) = PrivateBus::new() else {
-            eprintln!("skipping native iBus lifecycle test: private D-Bus setup unavailable");
-            return;
-        };
+        let bus = PrivateBus::new()
+            .expect("private D-Bus setup unavailable for native iBus lifecycle test");
         unsafe {
             let factory = ibus_factory_new(bus.connection);
             assert!(!factory.is_null());
