@@ -7,6 +7,9 @@ license = "GPL-3.0-or-later"
 description = "Bengali input method for Linux and iBus"
 
 [dependencies]
+gtk = "0.18"
+# Decode legacy layout images without requiring a system libzstd.
+zstd = { version = "0.13", default-features = false }
 riti = { git = "https://github.com/OpenBangla/riti", branch = "master" }
 # Keep the transitive RNG stack compatible with the declared Rust 1.75 minimum.
 ahash = "=0.8.11"
