@@ -119,6 +119,15 @@ fn add_group(content: &Box, title: &str, children: &[&impl IsA<gtk::Widget>]) {
     content.pack_start(&group, false, false, 0);
 }
 
+fn apply_response(settings: &mut Settings, response: ResponseType, updated: &Settings) -> bool {
+    if response == ResponseType::Ok {
+        *settings = updated.clone();
+        true
+    } else {
+        false
+    }
+}
+
 /// Show the settings dialog. Changes are saved only when the user accepts it.
 pub fn show(parent: &Window, settings: &mut Settings) -> Result<(), UiError> {
     let dialog = Dialog::with_buttons(
@@ -175,9 +184,35 @@ pub fn show(parent: &Window, settings: &mut Settings) -> Result<(), UiError> {
     dialog.show_all();
     let response = dialog.run();
     dialog.hide();
-    if response == ResponseType::Ok {
-        controls.apply(settings);
+    let mut updated = settings.clone();
+    controls.apply(&mut updated);
+    if apply_response(settings, response, &updated) {
         settings.save()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ok_applies_changes_and_cancel_preserves_settings() {
+        let original = Settings::default();
+        let mut updated = original.clone();
+        updated.update_check = false;
+        updated.candidate_win_horizontal = false;
+
+        let mut accepted = original.clone();
+        assert!(apply_response(&mut accepted, ResponseType::Ok, &updated));
+        assert_eq!(accepted, updated);
+
+        let mut cancelled = original.clone();
+        assert!(!apply_response(
+            &mut cancelled,
+            ResponseType::Cancel,
+            &updated
+        ));
+        assert_eq!(cancelled, original);
+    }
 }
