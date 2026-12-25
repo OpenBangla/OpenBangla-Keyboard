@@ -18,9 +18,12 @@ class OpenBanglaIMKInputController: IMKInputController {
     private var _originalString: String = "" // what the user typed
     private var _composedString: String = "" // currently selected transliteration candidate
     private var _candidates: [String] = [] // list of candidates to choose from
-    private var _prevSelectedCandidateIndex: UInt = 0
     private var _selectedCandidateIndex: UInt = 0
     private var _ritiSuggestion: RitiSuggestion? = nil
+    private var _lastCaretRect: NSRect? = nil // last valid caret rect reported by the client
+    private var _compositionStartCaret: NSRect? = nil // caret captured before the composition began
+    private var _compositionFallbackRect: NSRect? = nil // frozen fallback anchor for this composition
+    private var _compositionCaret: NSRect? = nil // valid caret found during this composition
 
     // handle system events
 
@@ -33,19 +36,20 @@ class OpenBanglaIMKInputController: IMKInputController {
     // called when the client loses focus
     override func deactivateServer(_ sender: Any!) {
         openbanglaLog(logLevel: .VERBOSE, "client \(String(describing: sender))")
+        candidatePanel.hide()
         commitComposition(sender)
+    }
+
+    // called when the panels owned by the input method should be hidden
+    override func hidePalettes() {
+        candidatePanel.hide()
+        super.hidePalettes()
     }
 
     // called when the client gains focus
     override func activateServer(_ sender: Any!) {
         openbanglaLog(logLevel: .VERBOSE, "client \(String(describing: sender))")
-        // the user may have been changing keyboard layouts while we were deactivated
-        // (but the controller survives so init() may not be called again).
-        // openbangla will use the most recent ASCII capable keyboard layout to translate key
-        // events (see TextInputSources.h:TISSetInputMethodKeyboardLayoutOverride()).
-        // set the candidates window to use the same keyboard layout.
-        let lastASCIIlayout = TISCopyCurrentASCIICapableKeyboardLayoutInputSource().takeRetainedValue()
-        candidatesWindow.setSelectionKeysKeylayout(lastASCIIlayout)
+        _lastCaretRect = nil
     }
 
     // generate inputmethod menu and handle user clicks
@@ -99,12 +103,6 @@ class OpenBanglaIMKInputController: IMKInputController {
         return NSAttributedString(string: self._originalString)
     }
 
-    // called to obtain the candidates array (used by IMKCandidates:update())
-    override func candidates(_ sender: Any!) -> [Any]! {
-        //openbanglaLog("")
-        return self._candidates
-    }
-
     // helper functions
 
     // convert Int representing a Unicode character to a Character
@@ -125,7 +123,7 @@ class OpenBanglaIMKInputController: IMKInputController {
     private func writeMarkToClient(_ client: (IMKTextInput & IMKUnicodeTextInput),_ string: String) {
         openbanglaLog(logLevel: .VERBOSE, "writeMarkToClient - '\(string)'")
         client.setMarkedText(string,
-                             selectionRange: NSMakeRange(0, string.count),
+                             selectionRange: NSMakeRange((string as NSString).length, 0), // caret at end
                              replacementRange: NSMakeRange(NSNotFound, NSNotFound))
     }
 
@@ -143,12 +141,12 @@ class OpenBanglaIMKInputController: IMKInputController {
 
         writeTextToClient(downcastSender(sender), self._composedString)
         
-        if candidatesWindow.isVisible() {
+        if !self._candidates.isEmpty {
             riti.commitCandidate(at: self._selectedCandidateIndex)
-            candidatesWindow.hide()
         } else {
             riti.finishInputSession()
         }
+        candidatePanel.hide()
 
         resetState()
     }
@@ -164,7 +162,7 @@ class OpenBanglaIMKInputController: IMKInputController {
 
         writeTextToClient(downcastSender(sender), suggestion.typedText)
         riti.finishInputSession()
-        candidatesWindow.hide()
+        candidatePanel.hide()
         resetState()
     }
 
@@ -172,34 +170,213 @@ class OpenBanglaIMKInputController: IMKInputController {
         self._originalString = ""
         self._composedString = ""
         self._candidates = []
-        self._prevSelectedCandidateIndex = 0
         self._selectedCandidateIndex = 0
         self._ritiSuggestion = nil
+        clearCompositionAnchors()
+    }
+
+    private func clearCompositionAnchors() {
+        self._compositionStartCaret = nil
+        self._compositionFallbackRect = nil
+        self._compositionCaret = nil
+    }
+
+    // take over the state of a new suggestion from riti
+    private func apply(_ suggestion: RitiSuggestion) {
+        self._ritiSuggestion = suggestion
+
+        if !suggestion.isLonely {
+            self._candidates = suggestion.suggestions
+            if self._candidates.isEmpty {
+                self._selectedCandidateIndex = 0
+            } else {
+                self._selectedCandidateIndex = min(suggestion.previouslySelectedIndex,
+                                                   UInt(self._candidates.count - 1))
+            }
+            if settings.ansiEncoding {
+                self._originalString = suggestion.preEditText(at: 0)
+            } else {
+                self._originalString = suggestion.auxiliaryText
+            }
+            self._composedString = suggestion.preEditText(at: self._selectedCandidateIndex)
+        } else {
+            self._originalString = suggestion.preEditText(at: 0)
+            self._composedString = suggestion.preEditText(at: 0)
+            self._candidates = []
+            self._selectedCandidateIndex = 0
+        }
+    }
+
+    // move the candidate selection by `delta`, without wrapping around
+    private func moveSelection(by delta: Int) {
+        guard !self._candidates.isEmpty, let suggestion = self._ritiSuggestion else { return }
+        let target = Int(self._selectedCandidateIndex) + delta
+        guard target >= 0 && target < self._candidates.count else { return }
+
+        self._selectedCandidateIndex = UInt(target)
+        self._composedString = suggestion.preEditText(at: self._selectedCandidateIndex)
+        candidatePanel.setHighlighted(target)
+    }
+
+    // caret position
+
+    // is `rect` a usable caret rect in screen coordinates?
+    private func isValidCaretRect(_ rect: NSRect) -> Bool {
+        let parts = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+        // reject NaN/inf and denormal garbage (e.g. 1.6e-314 from broken proxies)
+        for v in parts where !v.isFinite || (v != 0 && abs(v) < 0.01) {
+            return false
+        }
+        guard rect.size.height > 0 && rect.size.height <= 200,
+              rect.size.width >= 0 && rect.size.width <= 2000 else { return false }
+        // many clients report .zero when they can't answer
+        guard rect.origin != .zero else { return false }
+        // the caret must actually be on a screen (Google Docs in Firefox reports
+        // its hidden input element ~10000px above the viewport)
+        return NSScreen.screens.contains { $0.frame.insetBy(dx: -2, dy: -2).contains(rect.origin) }
+    }
+
+    private func attributesRect(_ client: (IMKTextInput & IMKUnicodeTextInput)) -> NSRect {
+        var lineRect = NSRect.zero
+        client.attributes(forCharacterIndex: 0, lineHeightRectangle: &lineRect)
+        return lineRect
+    }
+
+    // capture the caret before the composition starts (before setMarkedText).
+    // some clients (Google Docs in Chrome, see mozkey #305) report a correct
+    // caret only while there is no marked text.
+    private func captureCompositionStartCaret(_ client: (IMKTextInput & IMKUnicodeTextInput)) {
+        let lineRect = attributesRect(client)
+        let selectedRange = client.selectedRange()
+        var selRect = NSRect.zero
+        if selectedRange.location != NSNotFound {
+            selRect = client.firstRect(forCharacterRange: selectedRange, actualRange: nil)
+        }
+        openbanglaLog(logLevel: .VERBOSE, "caret pre-composition '\(client.bundleIdentifier() ?? "")': attributes = \(lineRect), firstRect(selected \(selectedRange)) = \(selRect)")
+
+        if isValidCaretRect(lineRect) {
+            _compositionStartCaret = lineRect
+            _lastCaretRect = lineRect
+        } else if isValidCaretRect(selRect) {
+            _compositionStartCaret = selRect
+        } else {
+            _compositionStartCaret = nil
+        }
+    }
+
+    // mozkey's rule: is the composition-time rect implausibly far from the
+    // caret where the composition started? a one-line wrap is not "far".
+    private func isFar(_ rect: NSRect, from start: NSRect) -> Bool {
+        let lineHeight = max(start.height, rect.height, 1)
+        let dx = abs(rect.minX - start.minX)
+        let dy = abs(rect.minY - start.minY)
+        if dy > lineHeight * 2 { return true }
+        return dy <= lineHeight / 2 && dx > lineHeight * 2
+    }
+
+    // query the caret rect of the composition, using the same character indices
+    // as Apple's InputMethodKit positioners
+    // (-[IMKUICandidateWindowPositionController inlineFrameWithClient:] and
+    // -[IMKCandidateWindowPositioning inlineFrameWithClient:]): index 0, the last
+    // marked character, and the character before the caret. index 0 is preferred
+    // when valid so the panel stays anchored at the start of the word.
+    private func queryCompositionRect(_ client: (IMKTextInput & IMKUnicodeTextInput), _ tag: String) -> NSRect? {
+        let app = client.bundleIdentifier() ?? ""
+        var indices: [Int] = [0]
+        let markedRange = client.markedRange()
+        if markedRange.location != NSNotFound && markedRange.length > 0 {
+            indices.append(markedRange.length - 1)
+            let selectedRange = client.selectedRange()
+            if selectedRange.location != NSNotFound {
+                indices.append(max(selectedRange.location + selectedRange.length, 1) - 1)
+            }
+        }
+        var seen = Set<Int>()
+        for index in indices where seen.insert(index).inserted {
+            var rect = NSRect.zero
+            client.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
+            let valid = isValidCaretRect(rect)
+            let far = valid && _compositionStartCaret.map { isFar(rect, from: $0) } == true
+            openbanglaLog(logLevel: .VERBOSE, "caret '\(app)' [\(tag)]: attributes(\(index)) = \(rect) valid=\(valid) far=\(far) marked=\(markedRange)")
+            if valid && !far {
+                _lastCaretRect = rect
+                _compositionCaret = rect
+                return rect
+            }
+        }
+        return nil
+    }
+
+    // find the caret line rect (screen coordinates) for the candidate panel.
+    //
+    // IMPORTANT: this never queries the client. InputMethodKit's client wrapper
+    // (_IPMDServerClientWrapperLegacy) caches attributesForCharacterIndex:
+    // results per index, and -setMarkedText_Cache: keeps the index-0 entry valid
+    // while the new marked text has the old one as a prefix. a query made right
+    // after setMarkedText, before an asynchronous client (Firefox) has laid out
+    // the composition, therefore poisons the cache with a stale rect for the
+    // rest of the composition. queries are only made before setMarkedText (see
+    // updateComposition and captureCompositionStartCaret), matching what Apple's
+    // own input methods end up doing.
+    private func caretRect(_ client: (IMKTextInput & IMKUnicodeTextInput)) -> NSRect {
+        let app = client.bundleIdentifier() ?? ""
+
+        // 1. composition rect queried before the latest setMarkedText
+        if let rect = _compositionCaret {
+            openbanglaLog(logLevel: .VERBOSE, "caret '\(app)': using composition caret \(rect)")
+            return rect
+        }
+
+        // 2. caret captured before the composition started
+        if let start = _compositionStartCaret {
+            openbanglaLog(logLevel: .VERBOSE, "caret '\(app)': using pre-composition caret \(start)")
+            return start
+        }
+
+        // 3. last valid caret from this client
+        if let last = _lastCaretRect {
+            openbanglaLog(logLevel: .VERBOSE, "caret '\(app)': using last valid caret \(last)")
+            return last
+        }
+
+        // 4. mouse location, captured once and frozen for this composition so
+        //    the panel doesn't follow the pointer
+        if _compositionFallbackRect == nil {
+            let mouse = NSEvent.mouseLocation
+            _compositionFallbackRect = NSRect(x: mouse.x, y: mouse.y - 18, width: 1, height: 18)
+        }
+        openbanglaLog(logLevel: .VERBOSE, "caret '\(app)': no usable caret, using frozen mouse fallback \(_compositionFallbackRect!)")
+        return _compositionFallbackRect!
+    }
+
+    // show/refresh the candidate panel at the caret
+    private func showCandidatePanel() {
+        let client = downcastSender(self.client())
+        candidatePanel.inputController = self
+        candidatePanel.update(candidates: self._candidates,
+                              highlighted: Int(self._selectedCandidateIndex),
+                              vertical: !settings.candidateWinHorizontal,
+                              caretRect: caretRect(client))
     }
 
     // update mark/candidates for the current transliteration
     override func updateComposition() {
         openbanglaLog(logLevel: .VERBOSE, "original string '\(self._originalString))'")
 
-        writeMarkToClient(downcastSender(self.client()), self._originalString)
+        let client = downcastSender(self.client())
+        // the marked text already on screen has been laid out by now; query its
+        // position before replacing it (Apple's IMEs effectively do the same)
+        let marked = client.markedRange()
+        if marked.location != NSNotFound && marked.length > 0 {
+            _ = queryCompositionRect(client, "pre-mark")
+        }
 
-        if self._candidates.count == 0 {
-            candidatesWindow.hide()
+        writeMarkToClient(client, self._originalString)
+
+        if self._candidates.isEmpty {
+            candidatePanel.hide()
         } else {
-            candidatesWindow.update()
-            if !candidatesWindow.isVisible() {
-                candidatesWindow.show()
-            }
-            
-            if self._prevSelectedCandidateIndex != 0 {
-                for _ in 0..<self._prevSelectedCandidateIndex {
-                    if settings.candidateWinHorizontal {
-                        candidatesWindow.moveRight(self.client())
-                    } else {
-                        candidatesWindow.moveDown(self.client())
-                    }
-                }
-            }
+            showCandidatePanel()
         }
     }
 
@@ -216,38 +393,22 @@ class OpenBanglaIMKInputController: IMKInputController {
         self._originalString = ""
         self._composedString = ""
         self._candidates = []
-        self._prevSelectedCandidateIndex = 0
         self._selectedCandidateIndex = 0
+        self._ritiSuggestion = nil
+        clearCompositionAnchors()
 
-        candidatesWindow.hide()
+        candidatePanel.hide()
     }
 
-    // input from candidates window
+    // input from candidate panel
 
-    // user highlighted a selection
-    override func candidateSelectionChanged(_ candidateString: NSAttributedString!) {
-        openbanglaLog(logLevel: .VERBOSE, "selection '\(String(describing: candidateString))'")
-        
-        for (index, candidate) in self._candidates.enumerated() {
-            if candidate == candidateString.string {
-                self._selectedCandidateIndex = UInt(index)
-            }
-        }
-        
-        self._composedString = self._ritiSuggestion!.preEditText(at: self._selectedCandidateIndex)
-    }
+    // user clicked a candidate in the panel
+    func panelDidSelect(index: Int) {
+        openbanglaLog(logLevel: .VERBOSE, "selection at index \(index)")
+        guard let suggestion = self._ritiSuggestion, index >= 0, index < self._candidates.count else { return }
 
-    // user made a selection
-    override func candidateSelected(_ candidateString: NSAttributedString!) {
-        openbanglaLog(logLevel: .VERBOSE, "selection '\(String(describing: candidateString))'")
-        
-        for (index, candidate) in self._candidates.enumerated() {
-            if candidate == candidateString.string {
-                self._selectedCandidateIndex = UInt(index)
-            }
-        }
-
-        self._composedString = self._ritiSuggestion!.preEditText(at: self._selectedCandidateIndex)
+        self._selectedCandidateIndex = UInt(index)
+        self._composedString = suggestion.preEditText(at: self._selectedCandidateIndex)
         commitComposition(self.client())
         writeTextToClient(downcastSender(self.client()), " ")
     }
@@ -274,14 +435,10 @@ class OpenBanglaIMKInputController: IMKInputController {
         
         if !riti.hasOngoingInputSession {
             settings.update()
-            
-            if settings.candidateWinHorizontal {
-                candidatesWindow.setPanelType(kIMKSingleRowSteppingCandidatePanel)
-            } else {
-                candidatesWindow.setPanelType(kIMKSingleColumnScrollingCandidatePanel)
-            }
-            
             riti.updateEngine()
+            // no marked text yet: this is the last moment some clients still
+            // report the real caret position
+            captureCompositionStartCaret(sender)
         }
         
         // Space and Enter key
@@ -316,40 +473,26 @@ class OpenBanglaIMKInputController: IMKInputController {
         
 
         if riti.hasOngoingInputSession {
-            // send relevant keys to the candidates window
-            if candidatesWindow.isVisible() && (char == toChar(NSCarriageReturnCharacter) ||
-               char == toChar(NSUpArrowFunctionKey) ||
+            // navigate the candidate panel
+            if !self._candidates.isEmpty && (char == toChar(NSUpArrowFunctionKey) ||
                char == toChar(NSDownArrowFunctionKey) ||
                char == toChar(NSRightArrowFunctionKey) ||
-                char == toChar(NSLeftArrowFunctionKey)) {
-                //candidatesWindow.interpretKeyEvents([event])
-                // use this private function to workaround buggy candidates
-                // window as of 10.15.3
-                openbanglaLog(logLevel: .VERBOSE, "Sending relevant keys to the candidates window - char: '\(char)'")
-                candidatesWindow.perform(Selector(("handleKeyboardEvent:")), with: event)
+               char == toChar(NSLeftArrowFunctionKey)) {
+                openbanglaLog(logLevel: .VERBOSE, "Navigating the candidate panel - char: '\(char)'")
+                switch char {
+                case toChar(NSUpArrowFunctionKey), toChar(NSLeftArrowFunctionKey):
+                    moveSelection(by: -1)
+                default:
+                    moveSelection(by: 1)
+                }
                 return true
 
             // backspace is straightforward
             } else if char == toChar(NSBackspaceCharacter) {
                 let update = riti.backspace(ctrl: event.modifierFlags.contains(.command))
-                
-                self._ritiSuggestion = update
 
                 if !update.isEmpty {
-                    if !update.isLonely {
-                        if settings.ansiEncoding {
-                            self._originalString = update.preEditText(at: 0)
-                        } else {
-                            self._originalString = update.auxiliaryText
-                        }
-                        self._composedString = update.preEditText(at: 0)
-                        self._candidates = update.suggestions
-                    } else {
-                        self._originalString = update.preEditText(at: 0)
-                        self._composedString = update.preEditText(at: 0)
-                        self._candidates = []
-                    }
-                    
+                    apply(update)
                     updateComposition()
                 } else {
                     cancelComposition()
@@ -387,24 +530,8 @@ class OpenBanglaIMKInputController: IMKInputController {
         
         let suggestion = riti.getSuggestion(forKey: keycode!, modifier: modifiers, selection: UInt8(self._selectedCandidateIndex))
         
-        self._ritiSuggestion = suggestion
-        
         if !suggestion.isEmpty {
-            if !suggestion.isLonely {
-                if settings.ansiEncoding {
-                    self._originalString = suggestion.preEditText(at: 0)
-                } else {
-                    self._originalString = suggestion.auxiliaryText
-                }
-                self._composedString = suggestion.preEditText(at: 0)
-                self._candidates = suggestion.suggestions
-                self._prevSelectedCandidateIndex = suggestion.previouslySelectedIndex
-            } else {
-                self._originalString = suggestion.preEditText(at: 0)
-                self._composedString = suggestion.preEditText(at: 0)
-                self._candidates = []
-            }
-            
+            apply(suggestion)
             updateComposition()
             return true
         } else {

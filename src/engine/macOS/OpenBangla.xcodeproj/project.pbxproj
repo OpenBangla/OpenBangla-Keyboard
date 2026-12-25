@@ -15,6 +15,7 @@
 		8BA912B1245CCA4F00C9A683 /* OpenBanglaIMKInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BA912B0245CCA4F00C9A683 /* OpenBanglaIMKInputController.swift */; };
 		C3615D5E2D64A03900E733FF /* RitiWrapper.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3615D5D2D64A03900E733FF /* RitiWrapper.swift */; };
 		C362D0F02F0916CC006D0813 /* Settings.swift in Sources */ = {isa = PBXBuildFile; fileRef = C362D0EF2F0916CC006D0813 /* Settings.swift */; };
+		A1C4E0012F10000000ABCDEF /* CandidatePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C4E0022F10000000ABCDEF /* CandidatePanel.swift */; };
 		C362D0F32F091B47006D0813 /* SupportDirectory.swift in Sources */ = {isa = PBXBuildFile; fileRef = C362D0F22F091B33006D0813 /* SupportDirectory.swift */; };
 		C3F3B8E12EAD351A00AA2647 /* Keycodes.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3F3B8E02EAD351300AA2647 /* Keycodes.swift */; };
 /* End PBXBuildFile section */
@@ -43,6 +44,7 @@
 		C3615D5A2D649EE600E733FF /* OpenBangla-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "OpenBangla-Bridging-Header.h"; sourceTree = "<group>"; };
 		C3615D5D2D64A03900E733FF /* RitiWrapper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RitiWrapper.swift; sourceTree = "<group>"; };
 		C362D0EF2F0916CC006D0813 /* Settings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Settings.swift; sourceTree = "<group>"; };
+		A1C4E0022F10000000ABCDEF /* CandidatePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CandidatePanel.swift; sourceTree = "<group>"; };
 		C362D0F22F091B33006D0813 /* SupportDirectory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportDirectory.swift; sourceTree = "<group>"; };
 		C3F3B8E02EAD351300AA2647 /* Keycodes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Keycodes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -103,6 +105,7 @@
 				C3615D522D649E7400E733FF /* Other */,
 				8BA9129E245CC84D00C9A683 /* AppDelegate.swift */,
 				8BA912B0245CCA4F00C9A683 /* OpenBanglaIMKInputController.swift */,
+				A1C4E0022F10000000ABCDEF /* CandidatePanel.swift */,
 				C3F3B8E02EAD351300AA2647 /* Keycodes.swift */,
 				C362D0EF2F0916CC006D0813 /* Settings.swift */,
 				C3615D5D2D64A03900E733FF /* RitiWrapper.swift */,
@@ -242,6 +245,7 @@
 			files = (
 				C3F3B8E12EAD351A00AA2647 /* Keycodes.swift in Sources */,
 				8BA912B1245CCA4F00C9A683 /* OpenBanglaIMKInputController.swift in Sources */,
+				A1C4E0012F10000000ABCDEF /* CandidatePanel.swift in Sources */,
 				C3615D5E2D64A03900E733FF /* RitiWrapper.swift in Sources */,
 				C362D0F32F091B47006D0813 /* SupportDirectory.swift in Sources */,
 				C362D0F02F0916CC006D0813 /* Settings.swift in Sources */,
