@@ -38,11 +38,7 @@ impl Drop for TestDir {
 fn make_legacy(home: &Path) -> PathBuf {
     let legacy = home.join(".OpenBangla-Keyboard");
     fs::create_dir_all(legacy.join("Layouts")).unwrap();
-    fs::write(
-        legacy.join("autocorrect.json"),
-        "{\"autocorrect\":{\"a\":\"আ\"}}",
-    )
-    .unwrap();
+    fs::write(legacy.join("autocorrect.json"), "{\"a\":\"আ\"}").unwrap();
     fs::write(
         legacy.join("phonetic-candidate-selection.json"),
         "{\"selection\":\"a\"}",
@@ -72,7 +68,7 @@ fn migrates_legacy_files_and_converts_old_layouts() {
 
     assert_eq!(
         fs::read_to_string(user.join("autocorrect.json")).unwrap(),
-        "{\"autocorrect\":{\"a\":\"আ\"}}"
+        "{\"a\":\"আ\"}"
     );
     assert_eq!(
         fs::read_to_string(user.join("phonetic-candidate-selection.json")).unwrap(),

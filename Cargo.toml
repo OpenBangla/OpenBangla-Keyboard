@@ -8,6 +8,8 @@ description = "Bengali input method for Linux and iBus"
 
 [dependencies]
 gtk = "0.18"
+# Rustls-backed HTTPS updates; ureq 2.12.1 supports Rust 1.71+.
+ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
 # Decode legacy layout images without requiring a system libzstd.
 zstd = { version = "0.13", default-features = false }
 riti = { git = "https://github.com/OpenBangla/riti", branch = "master" }

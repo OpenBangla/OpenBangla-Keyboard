@@ -20,7 +20,7 @@ use gtk::{Box, Button, ComboBoxText, Label, Orientation, Window, WindowType};
 
 use crate::{
     layout::{discover_layouts, LayoutDesc},
-    migration::migrate_legacy,
+    migration::{migrate_legacy, MigrationError, MigrationReport},
     paths::Paths,
     settings::Settings,
 };
@@ -36,6 +36,27 @@ struct AppState {
     startup_error: Option<String>,
 }
 
+/// Dependency-injected form of the startup guard, used by the caller-guard
+/// regression test. The migration function is not invoked when the flag is
+/// false, even if the supplied closure would have side effects.
+#[doc(hidden)]
+pub fn migrate_legacy_at_startup_with<F>(
+    settings: &mut Settings,
+    home: &Path,
+    user: &Path,
+    migrate: F,
+) -> Result<bool, UiError>
+where
+    F: FnOnce(&Path, &Path, &mut Settings) -> Result<MigrationReport, MigrationError>,
+{
+    if !settings.previous_user_data_remains {
+        return Ok(false);
+    }
+    migrate(home, user, settings)
+        .map_err(|error| UiError::Message(format!("legacy migration failed: {error}")))?;
+    Ok(true)
+}
+
 /// Run the Task 2 migration only when the legacy completion flag says that
 /// previous user data may remain. The caller persists any flag change.
 pub fn migrate_legacy_at_startup(
@@ -43,12 +64,7 @@ pub fn migrate_legacy_at_startup(
     home: &Path,
     user: &Path,
 ) -> Result<bool, UiError> {
-    if !settings.previous_user_data_remains {
-        return Ok(false);
-    }
-    migrate_legacy(home, user, settings)
-        .map_err(|error| UiError::Message(format!("legacy migration failed: {error}")))?;
-    Ok(true)
+    migrate_legacy_at_startup_with(settings, home, user, migrate_legacy)
 }
 
 fn home_directory() -> PathBuf {

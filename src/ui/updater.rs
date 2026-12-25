@@ -36,7 +36,7 @@
 // when it goes wrong makes you a DONKEY dick.
 // Fix the problem yourself. A non-dick would submit the fix back.
 
-use std::process::Command;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{MessageDialog, ResponseType, Window};
@@ -59,6 +59,15 @@ pub struct UpdateInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateCheck {
+    UpToDate,
+    UpdateAvailable(UpdateInfo),
+}
+
+/// A user-visible result of an update check. Request errors are always
+/// included, including for automatic checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateNotification {
+    Error(String),
     UpToDate,
     UpdateAvailable(UpdateInfo),
 }
@@ -117,29 +126,34 @@ pub fn evaluate_update(input: &str, current_version: &str) -> Result<UpdateCheck
     }
 }
 
-fn fetch_update_info() -> Result<UpdateInfo, String> {
-    // The project does not add a TLS/HTTP dependency for this small check. curl
-    // is the Linux system tool used to retrieve the existing HTTPS definition.
-    let output = Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--max-time",
-            "20",
-            UPDATE_URL,
-        ])
-        .output()
-        .map_err(|error| format!("could not run curl: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "update request failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
+/// Convert a check result into the notification policy. Automatic checks may
+/// suppress an up-to-date message, but never suppress request errors.
+pub fn notification_for_result(
+    result: Result<UpdateCheck, String>,
+    notify_no_update: bool,
+) -> Option<UpdateNotification> {
+    match result {
+        Err(error) => Some(UpdateNotification::Error(error)),
+        Ok(UpdateCheck::UpToDate) if notify_no_update => Some(UpdateNotification::UpToDate),
+        Ok(UpdateCheck::UpToDate) => None,
+        Ok(UpdateCheck::UpdateAvailable(info)) => Some(UpdateNotification::UpdateAvailable(info)),
     }
-    let contents = String::from_utf8(output.stdout)
-        .map_err(|error| format!("update response was not UTF-8: {error}"))?;
+}
+
+fn fetch_update_info() -> Result<UpdateInfo, String> {
+    fetch_update_info_from(UPDATE_URL)
+}
+
+/// Fetch and parse update metadata with the Rust HTTP/TLS client. The URL
+/// parameter keeps the network path testable against a local HTTP server.
+pub fn fetch_update_info_from(url: &str) -> Result<UpdateInfo, String> {
+    let response = ureq::get(url)
+        .timeout(Duration::from_secs(20))
+        .call()
+        .map_err(|error| format!("update request failed: {error}"))?;
+    let contents = response
+        .into_string()
+        .map_err(|error| format!("could not read update response: {error}"))?;
     parse_update_info(&contents)
 }
 
@@ -166,30 +180,22 @@ fn show_result(
     notify_no_update: bool,
     result: Result<UpdateCheck, String>,
 ) {
-    match result {
-        Err(error) => {
-            // The original automatic check only notifies when an update is
-            // available. Manual checks also report request failures.
-            if notify_no_update {
-                show_message(
-                    parent,
-                    gtk::MessageType::Error,
-                    gtk::ButtonsType::Close,
-                    &format!("Could not check for updates: {error}"),
-                );
-            }
-        }
-        Ok(UpdateCheck::UpToDate) => {
-            if notify_no_update {
-                show_message(
-                    parent,
-                    gtk::MessageType::Info,
-                    gtk::ButtonsType::Close,
-                    &format!("You are running the latest version of OpenBangla Keyboard ({current_version})."),
-                );
-            }
-        }
-        Ok(UpdateCheck::UpdateAvailable(info)) => {
+    match notification_for_result(result, notify_no_update) {
+        Some(UpdateNotification::Error(error)) => show_message(
+            parent,
+            gtk::MessageType::Error,
+            gtk::ButtonsType::Close,
+            &format!("Could not check for updates: {error}"),
+        ),
+        Some(UpdateNotification::UpToDate) => show_message(
+            parent,
+            gtk::MessageType::Info,
+            gtk::ButtonsType::Close,
+            &format!(
+                "You are running the latest version of OpenBangla Keyboard ({current_version})."
+            ),
+        ),
+        Some(UpdateNotification::UpdateAvailable(info)) => {
             let dialog = MessageDialog::new(
                 Some(parent),
                 gtk::DialogFlags::MODAL,
@@ -221,12 +227,13 @@ fn show_result(
                 }
             }
         }
+        None => {}
     }
 }
 
 /// Check in a worker thread and deliver the result to GTK's main context.
 /// Automatic checks pass `notify_no_update = false`; manual checks can request
-/// an up-to-date message.
+/// an up-to-date message. Request errors are surfaced in both modes.
 #[allow(deprecated)]
 pub fn check_for_updates(parent: &Window, current_version: &str, notify_no_update: bool) {
     let (sender, receiver) = gtk::glib::MainContext::channel(gtk::glib::Priority::default());

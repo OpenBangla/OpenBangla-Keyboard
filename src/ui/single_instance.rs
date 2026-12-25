@@ -1,4 +1,4 @@
-// Linux Unix-socket single-instance guard.
+// Linux abstract Unix-socket single-instance guard.
 //
 // OpenBangla Keyboard
 // Copyright (C) 2016-2026 Muhammad Mominul Huque and contributors
@@ -13,10 +13,10 @@
 // MPL 2.0. The legacy name and second-instance behavior are preserved.
 
 use std::{
-    env, fs, io,
-    os::unix::fs::FileTypeExt,
-    os::unix::net::{UnixListener, UnixStream},
-    path::{Path, PathBuf},
+    io,
+    os::linux::net::SocketAddrExt,
+    os::unix::net::{SocketAddr, UnixListener, UnixStream},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -38,10 +38,11 @@ pub enum Acquisition {
 }
 
 /// Keeps the listening socket alive for the lifetime of the application.
+/// Abstract sockets disappear when the listener is dropped; there is no
+/// filesystem entry to unlink and no replacement-socket race in Drop.
 pub struct SingleInstance {
     stop: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
-    socket_path: PathBuf,
 }
 
 impl Drop for SingleInstance {
@@ -50,11 +51,6 @@ impl Drop for SingleInstance {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        if let Ok(metadata) = fs::symlink_metadata(&self.socket_path) {
-            if metadata.file_type().is_socket() {
-                let _ = fs::remove_file(&self.socket_path);
-            }
-        }
     }
 }
 
@@ -62,25 +58,17 @@ fn validate_name(name: &str) -> io::Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\0') {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "single-instance name must be a non-empty file name",
+            "single-instance name must be a non-empty socket name",
         ));
     }
     Ok(())
 }
 
-fn remove_stale_socket(path: &Path) -> io::Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_socket() => fs::remove_file(path),
-        Ok(_) => Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            format!("refusing to replace non-socket path {}", path.display()),
-        )),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
+fn abstract_address(name: &str) -> io::Result<SocketAddr> {
+    <SocketAddr as SocketAddrExt>::from_abstract_name(name.as_bytes())
 }
 
-fn start_listener(listener: UnixListener, socket_path: PathBuf) -> io::Result<Acquisition> {
+fn start_listener(listener: UnixListener) -> io::Result<Acquisition> {
     listener.set_nonblocking(true)?;
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
@@ -98,43 +86,25 @@ fn start_listener(listener: UnixListener, socket_path: PathBuf) -> io::Result<Ac
     Ok(Acquisition::Acquired(SingleInstance {
         stop,
         thread: Some(handle),
-        socket_path,
     }))
 }
 
-/// Acquire a named instance in a specific directory. This is public to allow
-/// non-interactive tests to use an isolated socket directory.
-pub fn acquire_at(name: &str, directory: &Path) -> io::Result<Acquisition> {
-    validate_name(name)?;
-    fs::create_dir_all(directory)?;
-    let socket_path = directory.join(name);
-
-    // A second pass handles a socket created by another process between the
-    // first probe and bind. Only a socket can ever be removed as stale.
+fn acquire_address(address: SocketAddr) -> io::Result<Acquisition> {
+    // Binding is atomic in the abstract namespace. If another process wins a
+    // race, probe it again instead of removing or replacing its socket.
     for attempt in 0..2 {
-        match UnixStream::connect(&socket_path) {
+        match UnixStream::connect_addr(&address) {
             Ok(_) => return Ok(Acquisition::AlreadyRunning),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                remove_stale_socket(&socket_path)?;
-            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                ) => {}
             Err(error) => return Err(error),
         }
 
-        if let Ok(metadata) = fs::symlink_metadata(&socket_path) {
-            if !metadata.file_type().is_socket() {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    format!(
-                        "refusing to replace non-socket path {}",
-                        socket_path.display()
-                    ),
-                ));
-            }
-        }
-
-        match UnixListener::bind(&socket_path) {
-            Ok(listener) => return start_listener(listener, socket_path),
+        match UnixListener::bind_addr(&address) {
+            Ok(listener) => return start_listener(listener),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse && attempt == 0 => continue,
             Err(error) => return Err(error),
         }
@@ -145,9 +115,17 @@ pub fn acquire_at(name: &str, directory: &Path) -> io::Result<Acquisition> {
     ))
 }
 
-/// Acquire the legacy instance name in the system temporary directory.
+/// Acquire the legacy instance name in Linux's abstract socket namespace.
 pub fn acquire(name: &str) -> io::Result<Acquisition> {
-    acquire_at(name, &env::temp_dir())
+    validate_name(name)?;
+    acquire_address(abstract_address(name)?)
+}
+
+/// Compatibility hook for isolated tests. Abstract sockets do not use a
+/// filesystem directory, so the directory argument is intentionally ignored.
+#[doc(hidden)]
+pub fn acquire_at(name: &str, _directory: &Path) -> io::Result<Acquisition> {
+    acquire(name)
 }
 
 /// Show the same informational behavior as the original second-instance path.
