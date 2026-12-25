@@ -5,7 +5,7 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use openbangla_keyboard::conversion::{convert_avro_v5, convert_layout_format};
+use openbangla_keyboard::conversion::{convert_avro_v5, convert_layout_format, ConversionError};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -100,17 +100,51 @@ fn converts_old_layout_keys_and_metadata() {
 #[test]
 fn invalid_layout_does_not_overwrite() {
     let dir = TestDir::new("invalid");
-    let input = dir.path().join("broken.json");
     let output_dir = dir.path().join("output");
     fs::create_dir_all(&output_dir).unwrap();
-    let output = output_dir.join("broken.json");
-    fs::write(&input, "{not valid json").unwrap();
-    fs::write(&output, "existing layout").unwrap();
+    let valid =
+        r#"{"info":{"layout":{"name":"Valid","version":"1"}},"layout":{"Key_A_Normal":"a"}}"#;
+    let cases = [
+        ("syntax", "{not valid json".to_owned()),
+        ("form-feed", format!("\u{c}{valid}")),
+        ("vertical-tab", format!("\u{b}{valid}")),
+        ("non-breaking-space", format!("\u{a0}{valid}")),
+        ("missing-info", r#"{"layout":{}}"#.to_owned()),
+        (
+            "missing-info-layout",
+            r#"{"info":{},"layout":{}}"#.to_owned(),
+        ),
+        (
+            "missing-layout-name",
+            r#"{"info":{"layout":{"version":"1"}},"layout":{}}"#.to_owned(),
+        ),
+        (
+            "non-string-key-value",
+            r#"{"info":{"layout":{"name":"Bad","version":"1"}},"layout":{"Key_A_Normal":42}}"#
+                .to_owned(),
+        ),
+        (
+            "non-string-image",
+            r#"{"info":{"layout":{"name":"Bad","version":"1","image0":42}},"layout":{}}"#
+                .to_owned(),
+        ),
+    ];
 
-    let result = convert_layout_format(&input, &output_dir);
+    for (label, contents) in cases {
+        let input = dir.path().join(format!("{label}.json"));
+        let output = output_dir.join(format!("{label}.json"));
+        fs::write(&input, contents).unwrap();
+        fs::write(&output, "existing layout").unwrap();
 
-    assert!(result.is_err());
-    assert_eq!(fs::read_to_string(output).unwrap(), "existing layout");
+        let result = convert_layout_format(&input, &output_dir);
+
+        assert!(result.is_err(), "{label} input was accepted");
+        assert_eq!(
+            fs::read_to_string(output).unwrap(),
+            "existing layout",
+            "{label} input overwrote the destination"
+        );
+    }
 }
 
 #[test]
@@ -128,6 +162,33 @@ fn avro_images_use_the_legacy_zstd_base91_representation() {
 
     // Independently calculated from a raw zstd frame containing "hello".
     assert!(contents.contains("v7#aT)LAAAAAAA6yCAN/(*G$3"));
+}
+
+#[test]
+fn avro_requires_exactly_one_avro_keyboard_root() {
+    let dir = TestDir::new("xml-roots");
+    let input = dir.path().join("multiple.avrolayout");
+    fs::write(
+        &input,
+        "<AvroKeyboard><AvroKeyboardVersion>5</AvroKeyboardVersion></AvroKeyboard><AvroKeyboard><AvroKeyboardVersion>5</AvroKeyboardVersion></AvroKeyboard>",
+    )
+    .unwrap();
+
+    let result = convert_avro_v5(&input, dir.path());
+
+    assert!(matches!(result, Err(ConversionError::InvalidXml(_))));
+    assert!(!dir.path().join("multiple.json").exists());
+
+    let wrong_root = dir.path().join("wrong.avrolayout");
+    fs::write(
+        &wrong_root,
+        "<NotAvroKeyboard><AvroKeyboardVersion>5</AvroKeyboardVersion></NotAvroKeyboard>",
+    )
+    .unwrap();
+    assert!(matches!(
+        convert_avro_v5(&wrong_root, dir.path()),
+        Err(ConversionError::InvalidXml(_))
+    ));
 }
 
 #[test]

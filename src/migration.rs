@@ -22,6 +22,7 @@ pub struct MigrationReport {
 pub enum MigrationError {
     Io(io::Error),
     Conversion(ConversionError),
+    UnhandledEntries(Vec<PathBuf>),
 }
 
 impl fmt::Display for MigrationError {
@@ -31,6 +32,10 @@ impl fmt::Display for MigrationError {
             Self::Conversion(error) => {
                 write!(formatter, "legacy layout conversion failed: {error}")
             }
+            Self::UnhandledEntries(paths) => write!(
+                formatter,
+                "legacy migration refused cleanup; unhandled entries remain: {paths:?}"
+            ),
         }
     }
 }
@@ -40,6 +45,7 @@ impl std::error::Error for MigrationError {
         match self {
             Self::Io(error) => Some(error),
             Self::Conversion(error) => Some(error),
+            Self::UnhandledEntries(_) => None,
         }
     }
 }
@@ -84,6 +90,11 @@ pub fn migrate_legacy(
         Err(error) => return Err(MigrationError::Io(error)),
     }
 
+    let unhandled = unhandled_entries(&legacy)?;
+    if !unhandled.is_empty() {
+        return Err(MigrationError::UnhandledEntries(unhandled));
+    }
+
     // Do not remove anything in this function until all of these steps have
     // succeeded. In particular, conversion errors leave the source untouched.
     for file_name in ["phonetic-candidate-selection.json", "autocorrect.json"] {
@@ -104,6 +115,32 @@ pub fn migrate_legacy(
     settings.previous_user_data_remains = false;
     report.legacy_dir_removed = true;
     Ok(report)
+}
+
+fn unhandled_entries(legacy: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut unhandled = Vec::new();
+    for entry in fs::read_dir(legacy)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        match entry.file_name().to_str() {
+            Some("phonetic-candidate-selection.json") | Some("autocorrect.json")
+                if file_type.is_file() => {}
+            Some("Layouts") if file_type.is_dir() => {
+                for layout_entry in fs::read_dir(&path)? {
+                    let layout_entry = layout_entry?;
+                    let layout_path = layout_entry.path();
+                    let is_direct_json = layout_entry.file_type()?.is_file()
+                        && layout_path.extension().and_then(|value| value.to_str()) == Some("json");
+                    if !is_direct_json {
+                        unhandled.push(layout_path);
+                    }
+                }
+            }
+            _ => unhandled.push(path),
+        }
+    }
+    Ok(unhandled)
 }
 
 fn copy_if_present(source: &Path, destination: &Path) -> io::Result<bool> {

@@ -86,6 +86,33 @@ fn migrates_legacy_files_and_converts_old_layouts() {
 }
 
 #[test]
+fn migration_refuses_cleanup_with_unhandled_entries() {
+    let dir = TestDir::new("unhandled");
+    let home = dir.path().join("home");
+    let user = dir.path().join("user");
+    fs::create_dir_all(&home).unwrap();
+    let legacy = make_legacy(&home);
+    let nested = legacy.join("Layouts").join("Nested");
+    fs::create_dir_all(&nested).unwrap();
+    fs::write(nested.join("extra.json"), "nested layout").unwrap();
+    fs::write(legacy.join("Layouts").join("import.avrolayout"), "avro").unwrap();
+    fs::write(legacy.join("other.txt"), "keep me").unwrap();
+    let mut settings = Settings::default();
+
+    let result = migrate_legacy(&home, &user, &mut settings);
+
+    assert!(result.is_err());
+    assert!(legacy
+        .join("Layouts")
+        .join("Nested")
+        .join("extra.json")
+        .is_file());
+    assert!(legacy.join("Layouts").join("import.avrolayout").is_file());
+    assert!(legacy.join("other.txt").is_file());
+    assert!(settings.previous_user_data_remains);
+}
+
+#[test]
 fn migration_preserves_source_on_error() {
     let dir = TestDir::new("failure");
     let home = dir.path().join("home");

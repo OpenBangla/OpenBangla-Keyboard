@@ -270,11 +270,14 @@ struct JsonParser<'a> {
 
 impl JsonParser<'_> {
     fn skip_whitespace(&mut self) {
-        while let Some(character) = self.input[self.position..].chars().next() {
-            if !character.is_whitespace() {
-                break;
-            }
-            self.position += character.len_utf8();
+        // JSON defines whitespace as exactly space, tab, CR, and LF. Using
+        // char::is_whitespace here would also accept form feed, vertical tab,
+        // and non-breaking space, which are not valid JSON whitespace.
+        while matches!(
+            self.input.as_bytes().get(self.position),
+            Some(b' ' | b'\t' | b'\r' | b'\n')
+        ) {
+            self.position += 1;
         }
     }
 

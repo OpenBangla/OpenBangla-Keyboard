@@ -1,9 +1,55 @@
 // Conversion of the legacy Avro XML and version-1 JSON layout formats.
 //
-// The base91 alphabet and bit queue are derived from the notice in
-// src/frontend/base.hpp (rlyeh 2011..2016, zlib/libpng; base91 by Joachim
-// Henke, copyright 2000-2006). The zstd frame writer below emits valid raw
-// blocks, so images remain readable by zstd without adding a native dependency.
+// OpenBangla Keyboard
+// Copyright (C) 2016-2020 Muhammad Mominul Huque <mominul2082@gmail.com>
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <http://www.gnu.org/licenses/>.
+//
+// Base64/85/91 en/decoders, still C-String, TSV, XML and JSON friendly.
+// - rlyeh 2011..2016, zlib/libpng licensed.
+//
+// Extra licensing {
+// - Base64 is based on code by René Nyffenegger (zlib/libpng licensed)
+// - Base91 is based on code by Joachim Henke {
+//     Copyright (c) 2000-2006 Joachim Henke
+//     http://base91.sourceforge.net/ (v0.6.0)
+//     Redistribution and use in source and binary forms, with or without
+//     modification, are permitted provided that the following conditions are met:
+//      - Redistributions of source code must retain the above copyright notice,
+//        this list of conditions and the following disclaimer.
+//      - Redistributions in binary form must reproduce the above copyright notice,
+//        this list of conditions and the following disclaimer in the documentation
+//        and/or other materials provided with the distribution.
+//      - Neither the name of Joachim Henke nor the names of his contributors may
+//        be used to endorse or promote products derived from this software without
+//        specific prior written permission.
+//     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+//     AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+//     IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+//     ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+//     LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+//     CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+//     SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+//     INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+//     CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+//     ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+//     POSSIBILITY OF SUCH DAMAGE.
+// } }
+//
+// The base91 alphabet and bit queue are derived from src/frontend/base.hpp.
+// The zstd frame writer below emits valid raw blocks, so images remain readable
+// by zstd without adding a native dependency.
 
 use std::{
     collections::BTreeMap,
@@ -134,15 +180,7 @@ pub fn convert_layout_format(input: &Path, output_dir: &Path) -> Result<PathBuf,
     let old_root = old
         .as_object()
         .ok_or_else(|| ConversionError::InvalidLayout("expected an object".to_owned()))?;
-    let old_keys = old_root
-        .get("layout")
-        .and_then(JsonValue::as_object)
-        .ok_or_else(|| ConversionError::InvalidLayout("missing layout key object".to_owned()))?;
-    let old_info_layout = old_root
-        .get("info")
-        .and_then(JsonValue::as_object)
-        .and_then(|info| info.get("layout"))
-        .and_then(JsonValue::as_object);
+    let (old_info_layout, old_keys) = validate_v1_layout(old_root)?;
 
     let mut keys = BTreeMap::new();
     for (key, value) in old_keys {
@@ -150,31 +188,98 @@ pub fn convert_layout_format(input: &Path, output_dir: &Path) -> Result<PathBuf,
     }
 
     let mut info_layout = BTreeMap::new();
-    if let Some(old_info) = old_info_layout {
-        if let Some(developer) = old_info.get("developer") {
-            info_layout.insert("developer".to_owned(), developer.clone());
-        } else {
-            info_layout.insert("developer".to_owned(), JsonValue::Object(BTreeMap::new()));
-        }
-        for field in ["name", "version"] {
-            if let Some(value) = old_info.get(field) {
-                info_layout.insert(field.to_owned(), value.clone());
-            }
-        }
-        for (old_field, new_field) in [("image0", "image0"), ("image1", "image1")] {
-            if let Some(image) = old_info.get(old_field).and_then(JsonValue::as_str) {
-                info_layout.insert(
-                    new_field.to_owned(),
-                    JsonValue::String(convert_image_data(image)),
-                );
-            }
-        }
+    if let Some(developer) = old_info_layout.get("developer") {
+        info_layout.insert("developer".to_owned(), developer.clone());
     } else {
         info_layout.insert("developer".to_owned(), JsonValue::Object(BTreeMap::new()));
+    }
+    for field in ["name", "version"] {
+        if let Some(value) = old_info_layout.get(field) {
+            info_layout.insert(field.to_owned(), value.clone());
+        }
+    }
+    for (old_field, new_field) in [("image0", "image0"), ("image1", "image1")] {
+        if let Some(image) = old_info_layout.get(old_field).and_then(JsonValue::as_str) {
+            info_layout.insert(
+                new_field.to_owned(),
+                JsonValue::String(convert_image_data(image)),
+            );
+        }
     }
 
     let output = make_layout(info_layout, keys);
     write_layout_json(input, output_dir, &output)
+}
+
+fn validate_v1_layout<'a>(
+    old_root: &'a BTreeMap<String, JsonValue>,
+) -> Result<
+    (
+        &'a BTreeMap<String, JsonValue>,
+        &'a BTreeMap<String, JsonValue>,
+    ),
+    ConversionError,
+> {
+    let info = old_root
+        .get("info")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| ConversionError::InvalidLayout("missing info object".to_owned()))?;
+    let info_layout = info
+        .get("layout")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| ConversionError::InvalidLayout("missing info.layout object".to_owned()))?;
+    let name = info_layout
+        .get("name")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| ConversionError::InvalidLayout("layout name must be a string".to_owned()))?;
+    if name.is_empty() {
+        return Err(ConversionError::InvalidLayout(
+            "layout name must not be empty".to_owned(),
+        ));
+    }
+    info_layout
+        .get("version")
+        .and_then(JsonValue::as_str)
+        .ok_or_else(|| {
+            ConversionError::InvalidLayout("layout version must be a string".to_owned())
+        })?;
+
+    if let Some(developer) = info_layout.get("developer") {
+        let developer = developer.as_object().ok_or_else(|| {
+            ConversionError::InvalidLayout("developer must be an object".to_owned())
+        })?;
+        for field in ["name", "comment"] {
+            if let Some(value) = developer.get(field) {
+                if value.as_str().is_none() {
+                    return Err(ConversionError::InvalidLayout(format!(
+                        "developer {field} must be a string"
+                    )));
+                }
+            }
+        }
+    }
+    for field in ["image0", "image1"] {
+        if let Some(value) = info_layout.get(field) {
+            if value.as_str().is_none() {
+                return Err(ConversionError::InvalidLayout(format!(
+                    "{field} must be a string"
+                )));
+            }
+        }
+    }
+
+    let old_keys = old_root
+        .get("layout")
+        .and_then(JsonValue::as_object)
+        .ok_or_else(|| ConversionError::InvalidLayout("missing layout key object".to_owned()))?;
+    for (key, value) in old_keys {
+        if value.as_str().is_none() {
+            return Err(ConversionError::InvalidLayout(format!(
+                "layout key {key} must have a string value"
+            )));
+        }
+    }
+    Ok((info_layout, old_keys))
 }
 
 fn make_layout(
@@ -390,6 +495,15 @@ fn parse_xml(input: &str) -> Result<Vec<XmlNode>, String> {
     }
     if roots.is_empty() {
         return Err("no root element".to_owned());
+    }
+    if roots.len() != 1 {
+        return Err("expected exactly one root element".to_owned());
+    }
+    if roots[0].name != "AvroKeyboard" {
+        return Err(format!(
+            "expected AvroKeyboard root, found {}",
+            roots[0].name
+        ));
     }
     Ok(roots)
 }
