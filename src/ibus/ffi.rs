@@ -22,7 +22,7 @@
 
 use std::{
     collections::HashMap,
-    ffi::CString,
+    ffi::{CStr, CString},
     os::raw::{c_char, c_int, c_uint, c_ulong, c_void},
     panic::{catch_unwind, AssertUnwindSafe},
     ptr::null_mut,
@@ -148,10 +148,13 @@ extern "C" {
     fn ibus_lookup_table_get_cursor_pos(table: *mut IBusLookupTable) -> c_uint;
     fn ibus_lookup_table_get_page_size(table: *mut IBusLookupTable) -> c_uint;
     fn ibus_lookup_table_get_number_of_candidates(table: *mut IBusLookupTable) -> c_uint;
+    fn ibus_lookup_table_get_candidate(table: *mut IBusLookupTable, index: c_uint)
+        -> *mut IBusText;
     fn ibus_lookup_table_set_orientation(table: *mut IBusLookupTable, orientation: c_int);
 
     fn ibus_text_new_from_string(text: *const c_char) -> *mut IBusText;
     fn ibus_text_get_length(text: *mut IBusText) -> c_uint;
+    fn ibus_text_get_text(text: *mut IBusText) -> *const c_char;
 
     fn ibus_component_new(
         name: *const c_char,
@@ -187,6 +190,7 @@ extern "C" {
         connect_flags: c_int,
     ) -> c_ulong;
     fn g_object_ref_sink(object: *mut c_void) -> *mut c_void;
+    fn g_object_ref(object: *mut c_void) -> *mut c_void;
     fn g_object_unref(object: *mut c_void);
     fn g_signal_handlers_disconnect_matched(
         instance: *mut c_void,
@@ -323,6 +327,9 @@ struct NativeObjects {
     table: *mut IBusLookupTable,
     destroyed: AtomicBool,
     destroy_called: AtomicBool,
+    // Changes made through this adapter invalidate candidate-click snapshots.
+    // Native-only changes are also detected by comparing table contents.
+    generation: AtomicUsize,
 }
 
 impl Drop for NativeObjects {
@@ -354,6 +361,7 @@ impl NativeSession {
                 table,
                 destroyed: AtomicBool::new(false),
                 destroy_called: AtomicBool::new(false),
+                generation: AtomicUsize::new(0),
             }),
         }
     }
@@ -364,6 +372,29 @@ impl std::ops::Deref for NativeSession {
 
     fn deref(&self) -> &Self::Target {
         &self.objects
+    }
+}
+
+/// A consistent copy of the native table used to validate a candidate click.
+/// Candidate bytes are copied because iBus returns borrowed text objects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NativeTableState {
+    generation: usize,
+    count: usize,
+    cursor_pos: usize,
+    page_size: usize,
+    candidates: Vec<Vec<u8>>,
+}
+
+impl NativeTableState {
+    fn matches_suggestions(&self, suggestions: &[String]) -> bool {
+        self.count == suggestions.len()
+            && self.candidates.len() == suggestions.len()
+            && self
+                .candidates
+                .iter()
+                .zip(suggestions)
+                .all(|(native, rust)| native.as_slice() == rust.as_bytes())
     }
 }
 
@@ -503,6 +534,18 @@ impl EngineSession {
 }
 
 impl NativeSession {
+    /// Run the test reentrancy hook after a native call, then refuse any
+    /// subsequent native access if that call disposed this session.
+    fn native_call_finished(&self) -> bool {
+        #[cfg(test)]
+        run_native_reentrancy_hook();
+        !self.destroyed.load(Ordering::SeqCst)
+    }
+
+    fn note_table_changed(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
     fn update_orientation(&self, horizontal: bool) {
         if self.destroyed.load(Ordering::SeqCst) || self.table.is_null() {
             return;
@@ -515,20 +558,35 @@ impl NativeSession {
         unsafe {
             ibus_lookup_table_set_orientation(self.table, orientation);
         }
+        if self.native_call_finished() {
+            self.note_table_changed();
+        }
     }
 
     fn hide_candidate_ui(&self) {
         if self.destroyed.load(Ordering::SeqCst) {
             return;
         }
-        unsafe {
-            if !self.table.is_null() {
+        if !self.table.is_null() {
+            unsafe {
                 ibus_lookup_table_clear(self.table);
             }
-            if !self.ibus_engine.is_null() {
+            if !self.native_call_finished() {
+                return;
+            }
+            self.note_table_changed();
+        }
+        if !self.ibus_engine.is_null() {
+            unsafe {
                 ibus_engine_hide_auxiliary_text(self.ibus_engine);
+            }
+            if !self.native_call_finished() {
+                return;
+            }
+            unsafe {
                 ibus_engine_hide_lookup_table(self.ibus_engine);
             }
+            let _ = self.native_call_finished();
         }
     }
 
@@ -537,11 +595,13 @@ impl NativeSession {
             return;
         }
         self.hide_candidate_ui();
-        if !self.ibus_engine.is_null() {
-            unsafe {
-                ibus_engine_hide_preedit_text(self.ibus_engine);
-            }
+        if self.destroyed.load(Ordering::SeqCst) || self.ibus_engine.is_null() {
+            return;
         }
+        unsafe {
+            ibus_engine_hide_preedit_text(self.ibus_engine);
+        }
+        let _ = self.native_call_finished();
     }
 
     fn update_preedit(&self, value: &str) -> Result<(), IbusError> {
@@ -550,14 +610,21 @@ impl NativeSession {
         }
         let value =
             CString::new(value).map_err(|_| ffi_error("preedit text contains a NUL byte"))?;
+        let text = unsafe { ibus_text_new_from_string(value.as_ptr()) };
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        if text.is_null() {
+            return Err(ffi_error("could not allocate iBus preedit text"));
+        }
+        let length = unsafe { ibus_text_get_length(text) };
+        if !self.native_call_finished() {
+            return Ok(());
+        }
         unsafe {
-            let text = ibus_text_new_from_string(value.as_ptr());
-            if text.is_null() {
-                return Err(ffi_error("could not allocate iBus preedit text"));
-            }
-            let length = ibus_text_get_length(text);
             ibus_engine_update_preedit_text(self.ibus_engine, text, length, TRUE);
         }
+        let _ = self.native_call_finished();
         Ok(())
     }
 
@@ -603,31 +670,67 @@ impl NativeSession {
 
         unsafe {
             ibus_lookup_table_clear(self.table);
-            for suggestion in &suggestion_strings {
-                let text = ibus_text_new_from_string(suggestion.as_ptr());
-                if text.is_null() {
-                    self.reset_ui();
-                    return Err(ffi_error("could not allocate an iBus candidate"));
-                }
+        }
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        self.note_table_changed();
+
+        for suggestion in &suggestion_strings {
+            let text = unsafe { ibus_text_new_from_string(suggestion.as_ptr()) };
+            if !self.native_call_finished() {
+                return Ok(());
+            }
+            if text.is_null() {
+                self.reset_ui();
+                return Err(ffi_error("could not allocate an iBus candidate"));
+            }
+            unsafe {
                 ibus_lookup_table_append_candidate(self.table, text);
             }
-            let native_count = ibus_lookup_table_get_number_of_candidates(self.table) as usize;
-            if native_count != suggestion_strings.len() {
-                self.reset_ui();
-                return Err(ffi_error("native and Rust candidate counts differ"));
+            if !self.native_call_finished() {
+                return Ok(());
             }
-            ibus_lookup_table_set_cursor_pos(self.table, selected as c_uint);
+            self.note_table_changed();
+        }
 
-            // Create auxiliary text last. If allocation fails, reset_ui clears
-            // any candidates already appended to the native table.
-            let auxiliary_text = ibus_text_new_from_string(auxiliary.as_ptr());
-            if auxiliary_text.is_null() {
-                self.reset_ui();
-                return Err(ffi_error("could not allocate iBus auxiliary text"));
-            }
+        let native_count =
+            unsafe { ibus_lookup_table_get_number_of_candidates(self.table) } as usize;
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        if native_count != suggestion_strings.len() {
+            self.reset_ui();
+            return Err(ffi_error("native and Rust candidate counts differ"));
+        }
+        unsafe {
+            ibus_lookup_table_set_cursor_pos(self.table, selected as c_uint);
+        }
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        self.note_table_changed();
+
+        // Create auxiliary text last. If allocation fails, reset_ui clears
+        // any candidates already appended to the native table.
+        let auxiliary_text = unsafe { ibus_text_new_from_string(auxiliary.as_ptr()) };
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        if auxiliary_text.is_null() {
+            self.reset_ui();
+            return Err(ffi_error("could not allocate iBus auxiliary text"));
+        }
+        unsafe {
             ibus_engine_update_auxiliary_text(self.ibus_engine, auxiliary_text, TRUE);
+        }
+        if !self.native_call_finished() {
+            return Ok(());
+        }
+        unsafe {
             ibus_engine_update_lookup_table(self.ibus_engine, self.table, TRUE);
         }
+        let _ = self.native_call_finished();
         Ok(())
     }
 
@@ -637,31 +740,81 @@ impl NativeSession {
         }
         if !self.ibus_engine.is_null() {
             if let Ok(value) = CString::new(value) {
-                unsafe {
-                    let text = ibus_text_new_from_string(value.as_ptr());
-                    if !text.is_null() {
+                let text = unsafe { ibus_text_new_from_string(value.as_ptr()) };
+                if !self.native_call_finished() {
+                    return;
+                }
+                if !text.is_null() {
+                    unsafe {
                         ibus_engine_commit_text(self.ibus_engine, text);
                     }
+                    let _ = self.native_call_finished();
                 }
             }
         }
         self.reset_ui();
     }
 
-    fn table_state(&self) -> Option<(usize, usize, usize)> {
+    fn table_state(&self) -> Option<NativeTableState> {
         if self.destroyed.load(Ordering::SeqCst) || self.table.is_null() {
             return None;
         }
-        let state = unsafe {
-            (
-                ibus_lookup_table_get_number_of_candidates(self.table) as usize,
-                ibus_lookup_table_get_cursor_pos(self.table) as usize,
-                ibus_lookup_table_get_page_size(self.table) as usize,
-            )
-        };
-        #[cfg(test)]
-        run_native_reentrancy_hook();
-        Some(state)
+        let generation = self.generation.load(Ordering::SeqCst);
+        let count = unsafe { ibus_lookup_table_get_number_of_candidates(self.table) } as usize;
+        if !self.native_call_finished() {
+            return None;
+        }
+        let cursor_pos = unsafe { ibus_lookup_table_get_cursor_pos(self.table) } as usize;
+        if !self.native_call_finished() {
+            return None;
+        }
+        let page_size = unsafe { ibus_lookup_table_get_page_size(self.table) } as usize;
+        if !self.native_call_finished() {
+            return None;
+        }
+
+        let mut candidates = Vec::new();
+        for index in 0..count {
+            let text = unsafe { ibus_lookup_table_get_candidate(self.table, index as c_uint) };
+            if text.is_null() || self.destroyed.load(Ordering::SeqCst) {
+                return None;
+            }
+            // Keep the borrowed candidate alive while a reentrant callback can
+            // replace the table. The bytes are copied before the reference is
+            // released, so no native pointer escapes this snapshot.
+            let text = unsafe { g_object_ref(text as *mut c_void) as *mut IBusText };
+            if text.is_null() {
+                return None;
+            }
+            let bytes = (|| {
+                if self.destroyed.load(Ordering::SeqCst) || !self.native_call_finished() {
+                    return None;
+                }
+                let value = unsafe { ibus_text_get_text(text) };
+                if self.destroyed.load(Ordering::SeqCst) || value.is_null() {
+                    return None;
+                }
+                let bytes = unsafe { CStr::from_ptr(value) }.to_bytes().to_vec();
+                if !self.native_call_finished() {
+                    return None;
+                }
+                Some(bytes)
+            })();
+            unsafe {
+                g_object_unref(text as *mut c_void);
+            }
+            candidates.push(bytes?);
+        }
+        if !self.native_call_finished() || generation != self.generation.load(Ordering::SeqCst) {
+            return None;
+        }
+        Some(NativeTableState {
+            generation,
+            count,
+            cursor_pos,
+            page_size,
+            candidates,
+        })
     }
 
     fn destroy(&self) {
@@ -1250,14 +1403,22 @@ fn candidate_clicked_at_inner(
 ) -> Option<String> {
     let (native, suggestions, selected) = candidate_state_at(ptr, guard)?;
     let initial_state = native.table_state()?;
-    let (native_count, cursor_pos, page_size) = initial_state;
-    if native_count != suggestions.len() || cursor_pos >= native_count || cursor_pos != selected {
+    if !initial_state.matches_suggestions(&suggestions)
+        || initial_state.cursor_pos >= initial_state.count
+        || initial_state.cursor_pos != selected
+    {
         return None;
     }
-    let original = paged_candidate_index(index as usize, cursor_pos, page_size, native_count)?;
+    let original = paged_candidate_index(
+        index as usize,
+        initial_state.cursor_pos,
+        initial_state.page_size,
+        initial_state.count,
+    )?;
 
     // A native getter can run a reentrant callback. Re-read both Rust and
-    // native state before committing, rather than trusting the first snapshot.
+    // native state, including candidate bytes, before committing. Counts,
+    // cursor positions, and page sizes alone cannot detect native-only edits.
     let (current_native, current_suggestions, current_selected) = candidate_state_at(ptr, guard)?;
     if current_suggestions != suggestions
         || current_selected != selected
@@ -1265,11 +1426,16 @@ fn candidate_clicked_at_inner(
     {
         return None;
     }
-    if current_native.table_state()? != initial_state {
+    let current_state = current_native.table_state()?;
+    if current_state != initial_state || !current_state.matches_suggestions(&suggestions) {
         return None;
     }
-    let current_original =
-        paged_candidate_index(index as usize, cursor_pos, page_size, native_count)?;
+    let current_original = paged_candidate_index(
+        index as usize,
+        current_state.cursor_pos,
+        current_state.page_size,
+        current_state.count,
+    )?;
     if current_original != original {
         return None;
     }
@@ -1861,7 +2027,6 @@ mod tests {
     extern "C" {
         fn g_object_add_weak_pointer(object: *mut c_void, weak_pointer_location: *mut *mut c_void);
         fn g_object_run_dispose(object: *mut c_void);
-        fn g_object_ref(object: *mut c_void) -> *mut c_void;
     }
 
     static BUS_LOCK: Mutex<()> = Mutex::new(());
@@ -2199,6 +2364,26 @@ mod tests {
     }
 
     #[test]
+    fn candidate_click_rejects_native_only_replacement_with_same_shape() {
+        unsafe {
+            let mut session = adapter_session(1, 1, 0);
+            let session_ptr = &mut session as *mut EngineSession;
+            let table = session.native.table;
+            let _hook = set_native_reentrancy_hook(move || {
+                ibus_lookup_table_clear(table);
+                let replacement = CString::new("replacement").unwrap();
+                let text = ibus_text_new_from_string(replacement.as_ptr());
+                assert!(!text.is_null());
+                ibus_lookup_table_append_candidate(table, text);
+                ibus_lookup_table_set_cursor_pos(table, 0);
+            });
+
+            assert_eq!(candidate_clicked_at(session_ptr, 0), None);
+            assert_eq!(session.engine.suggestions(), vec!["candidate-0"]);
+        }
+    }
+
+    #[test]
     fn handled_key_stays_handled_and_resets_after_ui_failure() {
         unsafe {
             let mut session = adapter_session(1, 1, 0);
@@ -2390,6 +2575,44 @@ mod tests {
             drop(outer_guard);
             assert_eq!(runtime.sessions.len(), 0);
             assert_eq!(destroys.load(Ordering::SeqCst), 1);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a private D-Bus and native iBus lifecycle support"]
+    fn lookup_update_stops_after_reentrant_native_destroy() {
+        let _guard = bus_lock();
+        let bus = PrivateBus::new()
+            .expect("private D-Bus setup unavailable for native update destruction test");
+        unsafe {
+            let mut runtime = empty_runtime();
+            let mut engine_finalized: *mut c_void = null_mut();
+            let mut table_finalized: *mut c_void = null_mut();
+            let mut destroys = AtomicUsize::new(0);
+            let engine = make_session(
+                &mut runtime,
+                bus.connection,
+                "/org/freedesktop/IBus/Engine/UpdateDestroyTest",
+                &mut engine_finalized,
+                &mut table_finalized,
+                &mut destroys,
+            );
+            let session_ptr =
+                runtime.sessions.sessions[0].as_ref() as *const EngineSession as *mut EngineSession;
+            let native = with_session(session_ptr, |session| session.native.clone()).unwrap();
+            let destroy_engine = engine;
+            let _hook = set_native_reentrancy_hook(move || {
+                ibus_object_destroy(destroy_engine as *mut c_void);
+            });
+
+            let result =
+                native.update_lookup_table(&["first".to_owned(), "second".to_owned()], "aux", 0);
+
+            assert!(result.is_ok());
+            assert!(native.destroyed.load(Ordering::SeqCst));
+            assert_eq!(ibus_lookup_table_get_number_of_candidates(native.table), 0);
+            drop(native);
+            drop(runtime);
         }
     }
 
