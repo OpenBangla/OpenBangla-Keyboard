@@ -6,9 +6,11 @@ pkgdesc="An OpenSource, Unicode compliant Bengali Input Method"
 arch=('x86_64')
 url="https://openbangla.github.io"
 license=('GPL3')
-depends=('ibus' 'qt5-base' 'zstd')
+depends=('ibus' 'gtk3' 'glib2')
+makedepends=('cmake' 'rust' 'cargo')
 build() {
     cd "$srcdir"
+    cargo build --release --locked
     mkdir build && cd build
     cmake ..
     make
@@ -17,4 +19,3 @@ package() {
     cd "$srcdir"
     make -C build DESTDIR="$pkgdir" install
 }
-

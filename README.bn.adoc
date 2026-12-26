@@ -75,6 +75,16 @@ bash -c "$(wget -q https://raw.githubusercontent.com/OpenBangla/OpenBangla-Keybo
 
 যদি এতে আপনার কাজ না হয় তাহলে দয়া করে একটি https://github.com/OpenBangla/OpenBangla-Keyboard/issues[ইস্যু] তৈরি করুন। এমতাবস্থায় https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Installing-OpenBangla-Keyboard[উইকি] থেকে ডিস্ট্রো-ভেদে ইন্সটল নির্দেশাবলী দেখে নিতে পারেন।
 
+=== কার্গো থেকে সোর্স ইনস্টল
+Rust ১.৭৫ বা তার পরের সংস্করণ এবং GTK ৩/iBus ডেভেলপমেন্ট ডিপেন্ডেন্সি ইনস্টল করা থাকলে নিম্নলিখিত কমান্ড রান করুন:
+```bash
+cargo install --path .
+openbangla-keyboard-install
+```
+কার্গো তিনটি বাইনারি ইনস্টল করে। এরপর সহকারী ইনস্টলার লেআউট, ডেটা, আইকন, iBus কম্পোনেন্ট XML, ডেস্কটপ ফাইল এবং অ্যাপ্লিকেশন ফাইল ইনস্টল করে। ইনস্টলেশন প্রিফিক্সে লেখার উপযুক্ত অনুমতি নিয়ে সহকারী ইনস্টলার রান করুন।
+
+রিলিজেস পাতায় উবুন্টু/ডেবিয়ানের জন্য `.deb`, ফেদোরার জন্য `.rpm` এবং আর্চ লিনাক্সের জন্য `.pkg.tar.zst` ডিস্ট্রো প্যাকেজ পাওয়া যায়।
+
 === আর্চলিনাক্স ভিত্তিক ডিস্ট্রো
 TIP: আর্চ লিনাক্সে ওপেনবাংলা কীবোর্ড ইনস্টল করার বিষয়ে একটি ভিডিও টিউটোরিয়াল রয়েছে। আপনি এটি https://youtu.be/C8vnR1AY6sA[এখান] থেকে দেখতে পারেন।
 
@@ -118,58 +128,58 @@ https://github.com/OpenBangla/OpenBangla-Keyboard/discussions[গিটহাব
 
 ওপেনবাংলা কিবোর্ড কম্পাইল তথা সোর্সকোড থেকে বিল্ড করার জন্য বর্তমানে নিম্নোলিখিত ডিপেন্ডেসিগুলো প্রয়োজন:
 
-* GNU GCC, G++ compiler or Clang
-* Rust 1.34.0 or later
-* GNU Make or Ninja
-* CMake
-* Qt 5.5 or later
-* iBus development library
-* Zstandard compression library (zstd)
+* Rust ১.৭৫ বা তার পরের সংস্করণ এবং Cargo
+* GTK ৩ ডেভেলপমেন্ট লাইব্রেরি
+* iBus ডেভেলপমেন্ট লাইব্রেরি
+* GLib ডেভেলপমেন্ট লাইব্রেরি
+* ট্রানজিটিভ বিল্ড ডিপেন্ডেন্সির জন্য pkg-config এবং C কম্পাইলার
+* ডিস্ট্রো প্যাকেজ তৈরির জন্য শুধুমাত্র CMake এবং Ninja
+
+ডিস্ট্রোর Rust প্যাকেজ ১.৭৫-এর চেয়ে পুরোনো হলে rustup দিয়ে বর্তমান টুলচেইন ইনস্টল করুন।
 
 === উবুন্টু এবং ডেবিয়ান ভিত্তিক
 উবুন্টু/ডেবিয়ান ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qtbase5-dev qtbase5-dev-tools libzstd-dev
+sudo apt-get install gcc libc6-dev cargo cmake ninja-build pkg-config libgtk-3-dev libibus-1.0-dev libglib2.0-dev
 ```
 
 === ফেদোরা
 ফেদোরাতে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo dnf install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel ibus-devel libzstd-devel
+sudo dnf install gcc glibc-devel cargo cmake ninja-build pkgconf-pkg-config gtk3-devel ibus-devel glib2-devel
 ```
 
 === আর্চলিনাক্স ভিত্তিক
 আর্চলিনাক্স ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo pacman -S base-devel rust cmake qt5-base libibus zstd
+sudo pacman -S base-devel cargo cmake ninja pkg-config gtk3 libibus glib2
 ```
 
 === ওপেনসুস ভিত্তিক
 ওপেনসুস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
 ```bash
-sudo zypper install libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
+sudo zypper install gcc cargo cmake ninja pkg-config gtk3-devel ibus-devel glib2-devel
 ```
 
 === সোলাস
 সোলাস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
 ```bash
-sudo eopkg install -c system.devel rust qt5-base-devel ibus-devel zstd-devel git cargo
+sudo eopkg install -c system.devel cargo cmake ninja pkg-config gtk3-devel ibus-devel glib-devel
 ```
 
 === শেষ ধাপ
 বিল্ড ডিপেন্ডেন্সিগুলো ইনস্টলের পর ওপেনবাংলা কিবোর্ডের সোর্স কোড রিপজিটরিটি ক্লোন করুন এবং ক্লোন করা ডিরেক্টরিতে প্রবেশ করুন:
 ```bash
-git clone --recursive https://github.com/OpenBangla/OpenBangla-Keyboard.git
+git clone https://github.com/OpenBangla/OpenBangla-Keyboard.git
 cd OpenBangla-Keyboard
 ```
 
-এরপর বিল্ড কমান্ডগুলো চালান:
+এরপর locked release build কমান্ডটি চালান:
 ```bash
-mkdir build && cd build
-cmake ..
-make
-sudo make install
+cargo build --release --locked
 ```
+
+ব্যবহারকারী পর্যায়ের ইনস্টলেশনের জন্য উপরের কার্গো ইনস্টলেশন কমান্ডগুলো ব্যবহার করুন। CMake/CPack শুধুমাত্র কার্গো থেকে বিল্ড করা বাইনারিগুলো প্যাকেজ করে; এটি অ্যাপ্লিকেশন কম্পাইল করে না।
 
 
 == ঋণস্বীকার

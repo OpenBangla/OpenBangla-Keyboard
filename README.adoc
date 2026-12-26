@@ -76,6 +76,16 @@ bash -c "$(wget -q https://raw.githubusercontent.com/OpenBangla/OpenBangla-Keybo
 
 If this does not workout for you please create an https://github.com/OpenBangla/OpenBangla-Keyboard/issues[Issue]. While we look into the problem you can check the https://github.com/OpenBangla/OpenBangla-Keyboard/wiki/Installing-OpenBangla-Keyboard[Wiki] for Distrowise/Distro-specific Install Instructions.
 
+=== Cargo installation from source
+With Rust 1.75 or later and the GTK 3/iBus development dependencies installed, run:
+```bash
+cargo install --path .
+openbangla-keyboard-install
+```
+Cargo installs all three binaries. The companion installer then installs the layouts, data, icons, iBus component XML, desktop file, and application files. Run the companion installer with sufficient privileges to write to the installation prefix.
+
+Distro packages are available on the releases page as `.deb` for Ubuntu/Debian, `.rpm` for Fedora, and `.pkg.tar.zst` for Arch Linux.
+
 === Archlinux and it's derivatives
 TIP: There is a video tutorial about installing OpenBangla Keyboard in Arch Linux. You may check that out from https://youtu.be/C8vnR1AY6sA[here].
 
@@ -118,58 +128,58 @@ We are on https://github.com/OpenBangla/OpenBangla-Keyboard/discussions[Github D
 
 OpenBangla Keyboard currently has the following build dependencies:
 
-* GNU GCC, G++ compiler or Clang
-* Rust 1.34.0 or later
-* GNU Make or Ninja
-* CMake
-* Qt 5.5 or later
+* Rust 1.75 or later and Cargo
+* GTK 3 development library
 * iBus development library
-* Zstandard compression library (zstd)
+* GLib development library
+* pkg-config and a C compiler for transitive build dependencies
+* CMake and Ninja only for creating distro packages
+
+If the distro Rust package is older than 1.75, install a current toolchain with rustup.
 
 === Ubuntu & Debian derivatives
 On a Ubuntu/Debian system you can easily install them like this:
 ```bash
-sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qtbase5-dev qtbase5-dev-tools libzstd-dev
+sudo apt-get install gcc libc6-dev cargo cmake ninja-build pkg-config libgtk-3-dev libibus-1.0-dev libglib2.0-dev
 ```
 
 === Fedora
 On a Fedora system you can easily install them like this:
 ```bash
-sudo dnf install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel ibus-devel libzstd-devel
+sudo dnf install gcc glibc-devel cargo cmake ninja-build pkgconf-pkg-config gtk3-devel ibus-devel glib2-devel
 ```
 
 === Arch Linux & it's derivatives
 On a Arch Linux / Arch Based system you can easily install them like this:
 ```bash
-sudo pacman -S base-devel rust cmake qt5-base libibus zstd
+sudo pacman -S base-devel cargo cmake ninja pkg-config gtk3 libibus glib2
 ```
 
 === openSUSE
 On openSUSE & derivatives you can easily install them like this:
 ```bash
-sudo zypper install libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
+sudo zypper install gcc cargo cmake ninja pkg-config gtk3-devel ibus-devel glib2-devel
 ```
 
 === Solus
 On Solus you can easily install them like this:
 ```bash
-sudo eopkg install -c system.devel rust qt5-base-devel ibus-devel zstd-devel git
+sudo eopkg install -c system.devel cargo cmake ninja pkg-config gtk3-devel ibus-devel glib-devel
 ```
 
 === Finally
 After you have installed required libraries and binaries, clone this repository and change to the cloned folder:
 ```bash
-git clone --recursive https://github.com/OpenBangla/OpenBangla-Keyboard.git
+git clone https://github.com/OpenBangla/OpenBangla-Keyboard.git
 cd OpenBangla-Keyboard
 ```
 
-Then issue the build commands:
+Then issue the locked release build command:
 ```bash
-mkdir build && cd build
-cmake ..
-make
-sudo make install
+cargo build --release --locked
 ```
+
+For a user installation, use the Cargo installation commands above. CMake/CPack only packages the Cargo-built binaries; it does not compile the applications.
 
 
 == Acknowledgements
