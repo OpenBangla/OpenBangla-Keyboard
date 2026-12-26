@@ -1,0 +1,316 @@
+use std::{
+    env, fmt, fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::paths::quote_command_argument;
+
+/// Locations used by the companion data installer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOptions {
+    pub prefix: PathBuf,
+    pub destdir: Option<PathBuf>,
+}
+
+/// An error encountered while installing the companion data files.
+#[derive(Debug)]
+pub enum InstallError {
+    Io(io::Error),
+    InvalidPrefix(PathBuf),
+    MissingExecutable(PathBuf),
+}
+
+impl fmt::Display for InstallError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => write!(formatter, "could not install data: {error}"),
+            Self::InvalidPrefix(prefix) => write!(
+                formatter,
+                "installation prefix is not valid UTF-8, contains unsupported desktop metadata characters, or contains template placeholders: {}",
+                prefix.display()
+            ),
+            Self::MissingExecutable(path) => write!(
+                formatter,
+                "required application executable is missing: {}; expected ibus-openbangla and openbangla-gui beside openbangla-keyboard-install",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for InstallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::InvalidPrefix(_) | Self::MissingExecutable(_) => None,
+        }
+    }
+}
+
+impl From<io::Error> for InstallError {
+    fn from(error: io::Error) -> Self {
+        Self::Io(error)
+    }
+}
+
+const APPLICATION_BINARIES: &[&str] = &["ibus-openbangla", "openbangla-gui"];
+
+const LAYOUT_FILES: &[(&str, &[u8])] = &[
+    (
+        "avrophonetic.json",
+        include_bytes!("../data/avrophonetic.json"),
+    ),
+    ("Borno.json", include_bytes!("../data/Borno.json")),
+    ("Avro_Easy.json", include_bytes!("../data/Avro_Easy.json")),
+    (
+        "Munir_Optima.json",
+        include_bytes!("../data/Munir_Optima.json"),
+    ),
+    (
+        "National_Jatiya.json",
+        include_bytes!("../data/National_Jatiya.json"),
+    ),
+    ("Probhat.json", include_bytes!("../data/Probhat.json")),
+];
+
+const DATA_FILES: &[(&str, &[u8])] = &[
+    (
+        "autocorrect.json",
+        include_bytes!("../data/autocorrect.json"),
+    ),
+    ("dictionary.json", include_bytes!("../data/dictionary.json")),
+    ("suffix.json", include_bytes!("../data/suffix.json")),
+    ("regex.json", include_bytes!("../data/regex.json")),
+];
+
+const ICON_FILES: &[(&str, &[u8])] = &[
+    (
+        "share/openbangla-keyboard/icons/OpenBangla-Keyboard.png",
+        include_bytes!("../data/32.png"),
+    ),
+    (
+        "share/pixmaps/openbangla-keyboard.png",
+        include_bytes!("../data/1024.png"),
+    ),
+    (
+        "share/icons/hicolor/16x16/apps/openbangla-keyboard.png",
+        include_bytes!("../data/16.png"),
+    ),
+    (
+        "share/icons/hicolor/32x32/apps/openbangla-keyboard.png",
+        include_bytes!("../data/32.png"),
+    ),
+    (
+        "share/icons/hicolor/48x48/apps/openbangla-keyboard.png",
+        include_bytes!("../data/48.png"),
+    ),
+    (
+        "share/icons/hicolor/128x128/apps/openbangla-keyboard.png",
+        include_bytes!("../data/128.png"),
+    ),
+    (
+        "share/icons/hicolor/512x512/apps/openbangla-keyboard.png",
+        include_bytes!("../data/512.png"),
+    ),
+    (
+        "share/icons/hicolor/1024x1024/apps/openbangla-keyboard.png",
+        include_bytes!("../data/1024.png"),
+    ),
+];
+
+/// Install data and copy the application binaries beside the running helper.
+///
+/// `destdir` stages the installation below a directory without changing the
+/// prefix written into the desktop and iBus metadata.
+pub fn install(options: &InstallOptions) -> Result<(), InstallError> {
+    let executable = env::current_exe()?;
+    let executable_dir = executable.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "current executable has no parent directory",
+        )
+    })?;
+    install_with_executable_dir(options, executable_dir)
+}
+
+/// Install using a specific directory containing the sibling applications.
+///
+/// This is useful for packaging and tests; normal helper execution uses
+/// [`install`], which locates the directory through `current_exe()`.
+#[doc(hidden)]
+pub fn install_with_executable_dir(
+    options: &InstallOptions,
+    executable_dir: &Path,
+) -> Result<(), InstallError> {
+    let data_dir = metadata_data_dir(options)?;
+
+    // Check both inputs before writing anything so a missing sibling cannot
+    // leave a partially installed data tree.
+    for name in APPLICATION_BINARIES {
+        let source = executable_dir.join(name);
+        if !source.is_file() {
+            return Err(InstallError::MissingExecutable(source));
+        }
+    }
+
+    let xml_data_dir = escape_xml(&data_dir);
+    let ibus_executable = format!("{data_dir}/ibus-openbangla");
+    let ibus_executable = escape_xml(&quote_command_argument(&ibus_executable));
+    let ibus_xml = include_str!("../data/openbangla.xml.in")
+        .replace("@PROJECT_VERSION@", env!("CARGO_PKG_VERSION"))
+        .replace("@PROJECT_DATADIR@/ibus-openbangla", &ibus_executable)
+        .replace("@PROJECT_DATADIR@", &xml_data_dir);
+    let desktop_executable = format!("{data_dir}/openbangla-gui");
+    let desktop = include_str!("../data/openbangla-keyboard.desktop.in").replace(
+        "@PROJECT_DATADIR@/openbangla-gui",
+        &desktop_exec_argument(&desktop_executable),
+    );
+
+    for (name, contents) in LAYOUT_FILES {
+        write_file(
+            options,
+            Path::new("share/openbangla-keyboard/layouts").join(name),
+            contents,
+        )?;
+    }
+    for (name, contents) in DATA_FILES {
+        write_file(
+            options,
+            Path::new("share/openbangla-keyboard/data").join(name),
+            contents,
+        )?;
+    }
+    for (name, contents) in ICON_FILES {
+        write_file(options, Path::new(name), contents)?;
+    }
+
+    write_file(
+        options,
+        Path::new("share/ibus/component/openbangla.xml"),
+        ibus_xml.as_bytes(),
+    )?;
+    write_file(
+        options,
+        Path::new("share/applications/openbangla-keyboard.desktop"),
+        desktop.as_bytes(),
+    )?;
+    write_file(
+        options,
+        Path::new("share/metainfo/io.github.openbangla.keyboard.metainfo.xml"),
+        include_bytes!("../data/io.github.openbangla.keyboard.metainfo.xml"),
+    )?;
+
+    for name in APPLICATION_BINARIES {
+        copy_executable(options, executable_dir, name)?;
+    }
+
+    Ok(())
+}
+
+fn metadata_data_dir(options: &InstallOptions) -> Result<String, InstallError> {
+    let data_dir_path = options.prefix.join("share/openbangla-keyboard");
+    let data_dir = data_dir_path
+        .to_str()
+        .ok_or_else(|| InstallError::InvalidPrefix(options.prefix.clone()))?;
+
+    // Reject template placeholders so replacement can never re-substitute
+    // text originating in the prefix. Desktop Exec paths also cannot contain
+    // '='; the other rejected characters need format-specific backslash
+    // escaping. XML escaping and quoting handle the remaining metadata values.
+    if data_dir.contains("@PROJECT_")
+        || data_dir
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '=' | '"' | '\\' | '`' | '$'))
+    {
+        return Err(InstallError::InvalidPrefix(options.prefix.clone()));
+    }
+    Ok(data_dir.to_owned())
+}
+
+fn escape_xml(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            _ => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+fn desktop_exec_argument(value: &str) -> String {
+    let escaped = value.replace('%', "%%");
+    if value.chars().any(is_desktop_reserved) {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
+}
+
+fn is_desktop_reserved(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '\\'
+                | '>'
+                | '<'
+                | '~'
+                | '|'
+                | '&'
+                | ';'
+                | '$'
+                | '*'
+                | '?'
+                | '#'
+                | '('
+                | ')'
+                | '`'
+                | '!'
+                | '['
+                | ']'
+        )
+}
+
+fn destination_path(options: &InstallOptions, relative: impl AsRef<Path>) -> PathBuf {
+    let prefix = options.prefix.strip_prefix("/").unwrap_or(&options.prefix);
+    let root = match options.destdir.as_ref() {
+        Some(destdir) => destdir.join(prefix),
+        None => options.prefix.clone(),
+    };
+    root.join(relative)
+}
+
+fn write_file(
+    options: &InstallOptions,
+    relative: impl AsRef<Path>,
+    contents: &[u8],
+) -> Result<(), InstallError> {
+    let destination = destination_path(options, relative);
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(destination, contents)?;
+    Ok(())
+}
+
+fn copy_executable(
+    options: &InstallOptions,
+    executable_dir: &Path,
+    name: &str,
+) -> Result<(), InstallError> {
+    let source = executable_dir.join(name);
+    let destination = destination_path(options, Path::new("share/openbangla-keyboard").join(name));
+    if source == destination {
+        return Ok(());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, destination)?;
+    Ok(())
+}

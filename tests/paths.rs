@@ -81,6 +81,30 @@ fn system_data_dir_uses_the_existing_install_location() {
 }
 
 #[test]
+fn system_data_dir_follows_a_custom_installed_prefix() {
+    for name in ["ibus-openbangla", "openbangla-gui"] {
+        let executable = Path::new("/opt/custom/share/openbangla-keyboard").join(name);
+
+        assert_eq!(
+            Paths::system_data_dir_for_executable(&executable),
+            PathBuf::from("/opt/custom/share/openbangla-keyboard")
+        );
+    }
+}
+
+#[test]
+fn system_data_dir_follows_a_custom_bin_prefix() {
+    for name in ["ibus-openbangla", "openbangla-gui"] {
+        let executable = Path::new("/opt/custom/bin").join(name);
+
+        assert_eq!(
+            Paths::system_data_dir_for_executable(&executable),
+            PathBuf::from("/opt/custom/share/openbangla-keyboard")
+        );
+    }
+}
+
+#[test]
 fn user_data_dir_honors_xdg_data_home() {
     let _guard = env_lock();
     let dir = TestDir::new("xdg");

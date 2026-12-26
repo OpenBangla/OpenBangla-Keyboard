@@ -37,7 +37,7 @@ use riti::config::Config;
 use super::{keycode::RELEASE_MASK, IbusError};
 use crate::{
     engine::Engine,
-    paths::Paths,
+    paths::{quote_command_argument, Paths},
     settings::{ConfigError, Settings},
 };
 
@@ -1295,7 +1295,10 @@ unsafe extern "C" fn disconnected_cb(_bus: *mut IBusBus, _user_data: *mut c_void
 }
 
 fn register_component(bus: *mut IBusBus, keepalive: &mut Vec<CString>) -> Result<(), IbusError> {
-    let data_dir = Paths::system_data_dir().to_string_lossy().into_owned();
+    let data_dir = Paths::system_data_dir();
+    let executable = data_dir.join("ibus-openbangla");
+    let executable = quote_command_argument(&executable.to_string_lossy());
+    let icon = data_dir.join("icons/OpenBangla-Keyboard.png");
     let strings = vec![
         CString::new("org.freedesktop.IBus.OpenBangla").unwrap(),
         CString::new("OpenBangla Keyboard").unwrap(),
@@ -1303,7 +1306,7 @@ fn register_component(bus: *mut IBusBus, keepalive: &mut Vec<CString>) -> Result
         CString::new("GPL 3").unwrap(),
         CString::new("See AboutBox").unwrap(),
         CString::new("http://openbangla.github.io/").unwrap(),
-        CString::new(format!("{data_dir}/ibus-openbangla --ibus")).unwrap(),
+        CString::new(format!("{executable} --ibus")).unwrap(),
         CString::new("openbangla-keyboard").unwrap(),
     ];
     let component = unsafe {
@@ -1334,7 +1337,7 @@ fn register_component(bus: *mut IBusBus, keepalive: &mut Vec<CString>) -> Result
         CString::new("bn").unwrap(),
         CString::new("GPL 3").unwrap(),
         CString::new("See About Dialog").unwrap(),
-        CString::new(format!("{data_dir}/icons/OpenBangla-Keyboard.png")).unwrap(),
+        CString::new(icon.to_string_lossy().into_owned()).unwrap(),
         CString::new("default").unwrap(),
     ];
     let description = unsafe {
