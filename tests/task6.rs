@@ -15,7 +15,7 @@ use openbangla_keyboard::{
     ui::{
         autocorrect_dialog::{load_entries, read_entries, save_user_entries, update_entry},
         layout_import::import_avro_layout,
-        single_instance::{acquire, user_abstract_name, Acquisition},
+        single_instance::{acquire, user_abstract_name, validate_user_abstract_name, Acquisition},
         top_bar::{migrate_legacy_at_startup, migrate_legacy_at_startup_with},
         updater::{
             evaluate_update, fetch_update_info_from, is_update_available, notification_for_result,
@@ -275,4 +275,12 @@ fn abstract_socket_names_are_isolated_by_uid() {
         user_abstract_name("com.openbangla.keyboard", 1000),
         user_abstract_name("com.openbangla.keyboard", 1001)
     );
+}
+
+#[test]
+fn abstract_socket_name_validation_checks_the_uid_suffix_boundary() {
+    // Linux reserves one byte of sun_path for the abstract-name NUL.
+    assert!(validate_user_abstract_name(&"x".repeat(102), 1000).is_ok());
+    let error = validate_user_abstract_name(&"x".repeat(103), 1000).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
 }

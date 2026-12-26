@@ -284,3 +284,77 @@ fn installer_rejects_destdir_parent_components() {
     assert!(matches!(error, InstallError::InvalidDestination(_)));
     assert!(!dir.path().join("escape").exists());
 }
+
+#[test]
+fn cli_accepts_a_relative_destdir() {
+    let dir = TestDir::new("relative-destdir");
+    let executable_dir = dir.path().join("cargo-bin");
+    let helper = executable_dir.join("openbangla-keyboard-install");
+    fs::create_dir_all(&executable_dir).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_openbangla-keyboard-install"), &helper).unwrap();
+    make_fake_executables(&executable_dir);
+
+    let output = Command::new(&helper)
+        .current_dir(dir.path())
+        .args(["--prefix", "/usr", "--destdir", "stage"])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "installer failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(dir
+        .path()
+        .join("stage/usr/share/openbangla-keyboard/data/dictionary.json")
+        .is_file());
+}
+
+#[test]
+fn installer_rejects_symlink_escape_below_destdir() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("symlink-escape");
+    let destdir = dir.path().join("dest");
+    let outside = dir.path().join("outside");
+    let executable_dir = dir.path().join("cargo-bin");
+    fs::create_dir_all(&destdir).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    make_fake_executables(&executable_dir);
+    symlink(&outside, destdir.join("usr")).unwrap();
+    let options = InstallOptions {
+        prefix: PathBuf::from("/usr"),
+        destdir: Some(destdir),
+    };
+
+    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+
+    assert!(matches!(error, InstallError::InvalidDestination(_)));
+    assert!(!outside
+        .join("share/openbangla-keyboard/data/dictionary.json")
+        .exists());
+}
+
+#[test]
+fn installer_allows_a_symlinked_destdir_root() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TestDir::new("symlink-root");
+    let actual_destdir = dir.path().join("actual-dest");
+    let destdir_link = dir.path().join("dest-link");
+    let executable_dir = dir.path().join("cargo-bin");
+    fs::create_dir_all(&actual_destdir).unwrap();
+    make_fake_executables(&executable_dir);
+    symlink(&actual_destdir, &destdir_link).unwrap();
+    let options = InstallOptions {
+        prefix: PathBuf::from("/usr"),
+        destdir: Some(destdir_link),
+    };
+
+    install_with_executable_dir(&options, &executable_dir).unwrap();
+
+    assert!(actual_destdir
+        .join("usr/share/openbangla-keyboard/data/dictionary.json")
+        .is_file());
+}

@@ -305,16 +305,66 @@ fn validate_prefix(prefix: &Path) -> Result<(), InstallError> {
     }
 }
 
-fn validate_destination_path(path: &Path) -> Result<(), InstallError> {
-    let valid = path.is_absolute()
+fn validate_destination_path(path: &Path) -> Result<PathBuf, InstallError> {
+    let valid = !path.as_os_str().is_empty()
         && has_only_normal_raw_segments(path)
         && path
             .components()
             .all(|component| matches!(component, Component::RootDir | Component::Normal(_)));
-    if valid {
+    if !valid {
+        return Err(InstallError::InvalidDestination(path.to_path_buf()));
+    }
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(env::current_dir().map_err(InstallError::Io)?.join(path))
+    }
+}
+
+fn containment_root(options: &InstallOptions) -> Result<PathBuf, InstallError> {
+    match options.destdir.as_ref() {
+        Some(destdir) => validate_destination_path(destdir),
+        None => Ok(options.prefix.clone()),
+    }
+}
+
+/// Canonicalize the existing part of a path and append components which do
+/// not exist yet. symlink_metadata distinguishes a missing component from a
+/// dangling symlink, which must not be treated as a safe missing directory.
+fn canonicalize_allow_missing(path: &Path) -> io::Result<PathBuf> {
+    let mut missing = Vec::new();
+    let mut current = path.to_path_buf();
+    loop {
+        match fs::symlink_metadata(&current) {
+            Ok(_) => {
+                let mut canonical = fs::canonicalize(&current)?;
+                for component in missing.iter().rev() {
+                    canonical.push(component);
+                }
+                return Ok(canonical);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let name = current.file_name().ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "path has no final component")
+                })?;
+                missing.push(name.to_os_string());
+                if !current.pop() {
+                    return Err(error);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn ensure_destination_contained(destination: &Path, root: &Path) -> Result<(), InstallError> {
+    let canonical_destination =
+        canonicalize_allow_missing(destination).map_err(InstallError::Io)?;
+    let canonical_root = canonicalize_allow_missing(root).map_err(InstallError::Io)?;
+    if canonical_destination.starts_with(&canonical_root) {
         Ok(())
     } else {
-        Err(InstallError::InvalidDestination(path.to_path_buf()))
+        Err(InstallError::InvalidDestination(destination.to_path_buf()))
     }
 }
 
@@ -333,20 +383,17 @@ fn destination_path(
         return Err(InstallError::InvalidDestination(relative.to_path_buf()));
     }
 
+    let containment_root = containment_root(options)?;
     let root = match options.destdir.as_ref() {
-        Some(destdir) => {
-            validate_destination_path(destdir)?;
+        Some(_) => {
             let prefix = options.prefix.strip_prefix("/").unwrap_or(&options.prefix);
-            destdir.join(prefix)
+            containment_root.join(prefix)
         }
         None => options.prefix.clone(),
     };
     let destination = root.join(relative);
     let inside_root = destination.starts_with(&root);
-    let inside_destdir = match options.destdir.as_ref() {
-        Some(destdir) => destination.starts_with(destdir),
-        None => destination.starts_with(&options.prefix),
-    };
+    let inside_destdir = destination.starts_with(&containment_root);
     if !inside_root
         || !inside_destdir
         || destination
@@ -355,6 +402,7 @@ fn destination_path(
     {
         return Err(InstallError::InvalidDestination(destination));
     }
+    ensure_destination_contained(&destination, &containment_root)?;
     Ok(destination)
 }
 
@@ -367,6 +415,7 @@ fn write_file(
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
+    ensure_destination_contained(&destination, &containment_root(options)?)?;
     fs::write(destination, contents)?;
     Ok(())
 }
@@ -384,6 +433,7 @@ fn copy_executable(
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
+    ensure_destination_contained(&destination, &containment_root(options)?)?;
     fs::copy(source, destination)?;
     Ok(())
 }

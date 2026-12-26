@@ -35,12 +35,31 @@ extern "C" {
 
 pub const SINGLE_INSTANCE_NAME: &str = "com.openbangla.keyboard";
 
+// Linux's sockaddr_un.sun_path has 108 bytes, including the leading NUL used
+// for an abstract socket name.
+const ABSTRACT_SOCKET_NAME_MAX: usize = 107;
+
 /// Include the effective UID in the abstract socket name while retaining the
 /// public base name. Abstract sockets have no filesystem permissions, so a
 /// shared name would otherwise let one user block another user's instance.
 #[doc(hidden)]
 pub fn user_abstract_name(name: &str, uid: u32) -> String {
     format!("{name}.{uid}")
+}
+
+/// Validate the final per-user name, including the UID suffix, before it is
+/// passed to the operating system.
+#[doc(hidden)]
+pub fn validate_user_abstract_name(name: &str, uid: u32) -> io::Result<()> {
+    validate_name(name)?;
+    let final_name = user_abstract_name(name, uid);
+    if final_name.len() > ABSTRACT_SOCKET_NAME_MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "single-instance abstract socket name exceeds Linux's 107-byte limit",
+        ));
+    }
+    Ok(())
 }
 
 pub enum Acquisition {
@@ -133,6 +152,7 @@ pub fn acquire(name: &str) -> io::Result<Acquisition> {
     // SAFETY: geteuid has no arguments, no memory safety requirements, and
     // cannot fail. The resulting UID is used only to namespace the socket.
     let uid = unsafe { geteuid() };
+    validate_user_abstract_name(name, uid)?;
     acquire_address(abstract_address(&user_abstract_name(name, uid))?)
 }
 

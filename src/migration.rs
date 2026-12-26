@@ -6,12 +6,35 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[cfg(target_os = "linux")]
+use std::{
+    ffi::CString,
+    os::raw::{c_int, c_uint},
+    os::unix::ffi::OsStrExt,
+};
+
 use crate::{
     conversion::{convert_layout_format, ConversionError},
     settings::Settings,
 };
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "linux")]
+const AT_FDCWD: c_int = -100;
+#[cfg(target_os = "linux")]
+const RENAME_NOREPLACE: c_uint = 1;
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn renameat2(
+        olddirfd: c_int,
+        oldpath: *const std::os::raw::c_char,
+        newdirfd: c_int,
+        newpath: *const std::os::raw::c_char,
+        flags: c_uint,
+    ) -> c_int;
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -237,30 +260,96 @@ fn convert_for_migration(
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
-    match fs::hard_link(&converted, &destination) {
-        Ok(()) => Ok(Some(MigrationFile {
+    if publish_new_file(&converted, &destination, |source, destination| {
+        fs::hard_link(source, destination)
+    })? {
+        Ok(Some(MigrationFile {
             destination,
             written: true,
             source_contents,
-        })),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::read(&destination)? == converted_contents {
-                Ok(Some(MigrationFile {
-                    destination,
-                    written: false,
-                    source_contents,
-                }))
-            } else {
-                Ok(None)
-            }
-        }
-        Err(error) => Err(MigrationError::Io(error)),
+        }))
+    } else if fs::read(&destination)? == converted_contents {
+        Ok(Some(MigrationFile {
+            destination,
+            written: false,
+            source_contents,
+        }))
+    } else {
+        Ok(None)
     }
 }
 
-/// Write a new file without replacing an existing destination. A hard link
-/// publishes the fully written temporary file atomically and fails if the
-/// destination appeared in the meantime.
+#[cfg(target_os = "linux")]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    let source = CString::new(source.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration path contains a NUL byte",
+        )
+    })?;
+    let destination = CString::new(destination.as_os_str().as_bytes()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "migration path contains a NUL byte",
+        )
+    })?;
+    let result = unsafe {
+        renameat2(
+            AT_FDCWD,
+            source.as_ptr(),
+            AT_FDCWD,
+            destination.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    if destination.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "migration destination appeared",
+        ));
+    }
+    fs::rename(source, destination)
+}
+
+/// Publish a fully written temporary file without replacing an existing
+/// destination. Hard links are preferred; filesystems without hard-link
+/// support use Linux's atomic no-replace rename operation instead.
+fn publish_new_file(
+    temporary: &Path,
+    destination: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<bool> {
+    match link(temporary, destination) {
+        Ok(()) => {
+            fs::remove_file(temporary)?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            fs::remove_file(temporary)?;
+            Ok(false)
+        }
+        Err(_) => match rename_no_replace(temporary, destination) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                fs::remove_file(temporary)?;
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        },
+    }
+}
+
+/// Write a new file without replacing an existing destination. Hard-link
+/// publication falls back to an atomic no-replace rename when necessary.
 fn write_new_file(destination: &Path, contents: &[u8]) -> io::Result<bool> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
@@ -284,17 +373,9 @@ fn write_new_file(destination: &Path, contents: &[u8]) -> io::Result<bool> {
                     handle.write_all(contents)?;
                     handle.sync_all()?;
                     drop(handle);
-                    match fs::hard_link(&temporary, destination) {
-                        Ok(()) => {
-                            fs::remove_file(&temporary)?;
-                            Ok(true)
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                            fs::remove_file(&temporary)?;
-                            Ok(false)
-                        }
-                        Err(error) => Err(error),
-                    }
+                    publish_new_file(&temporary, destination, |source, destination| {
+                        fs::hard_link(source, destination)
+                    })
                 })();
                 if result.is_err() {
                     let _ = fs::remove_file(&temporary);
@@ -363,4 +444,43 @@ fn json_files(directory: &Path) -> io::Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard_link_failure_uses_atomic_no_replace_fallback() {
+        let root = std::env::temp_dir().join(format!(
+            "openbangla-migration-link-fallback-{}",
+            std::process::id()
+        ));
+        let _temporary_dir = TemporaryDirectory::new(&root).unwrap();
+        let directory = _temporary_dir.path().to_path_buf();
+        let temporary = directory.join("source");
+        let destination = directory.join("destination");
+        fs::write(&temporary, b"migrated").unwrap();
+
+        let written = publish_new_file(&temporary, &destination, |_, _| {
+            Err(io::Error::from_raw_os_error(95))
+        })
+        .unwrap();
+
+        assert!(written);
+        assert_eq!(fs::read(&destination).unwrap(), b"migrated");
+        assert!(!temporary.exists());
+
+        let temporary = directory.join("source-existing");
+        let destination = directory.join("destination-existing");
+        fs::write(&temporary, b"new").unwrap();
+        fs::write(&destination, b"existing").unwrap();
+        let written = publish_new_file(&temporary, &destination, |_, _| {
+            Err(io::Error::from_raw_os_error(95))
+        })
+        .unwrap();
+        assert!(!written);
+        assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        assert!(!temporary.exists());
+    }
 }
