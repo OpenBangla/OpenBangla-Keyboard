@@ -327,6 +327,15 @@ fn publish_new_file(
     destination: &Path,
     link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<bool> {
+    publish_new_file_with_rename(temporary, destination, link, rename_no_replace)
+}
+
+fn publish_new_file_with_rename(
+    temporary: &Path,
+    destination: &Path,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<bool> {
     match link(temporary, destination) {
         Ok(()) => {
             fs::remove_file(temporary)?;
@@ -336,8 +345,16 @@ fn publish_new_file(
             fs::remove_file(temporary)?;
             Ok(false)
         }
-        Err(_) => match rename_no_replace(temporary, destination) {
-            Ok(()) => Ok(true),
+        Err(_) => match rename(temporary, destination) {
+            Ok(()) => {
+                // Linux rename removes the source; a hard-link fallback may not.
+                if let Err(error) = fs::remove_file(temporary) {
+                    if error.kind() != io::ErrorKind::NotFound {
+                        return Err(error);
+                    }
+                }
+                Ok(true)
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 fs::remove_file(temporary)?;
                 Ok(false)
@@ -480,6 +497,32 @@ mod tests {
         .unwrap();
         assert!(!written);
         assert_eq!(fs::read(&destination).unwrap(), b"existing");
+        assert!(!temporary.exists());
+    }
+
+    #[test]
+    fn fallback_success_removes_temporary_file_when_rename_leaves_it() {
+        let root = std::env::temp_dir().join(format!(
+            "openbangla-migration-fallback-cleanup-{}",
+            std::process::id()
+        ));
+        let _temporary_dir = TemporaryDirectory::new(&root).unwrap();
+        let directory = _temporary_dir.path().to_path_buf();
+        let temporary = directory.join("source");
+        let destination = directory.join("destination");
+        fs::write(&temporary, b"migrated").unwrap();
+
+        let written = publish_new_file_with_rename(
+            &temporary,
+            &destination,
+            |_, _| Err(io::Error::from_raw_os_error(95)),
+            // Model the non-Linux hard-link fallback, which leaves the source.
+            |source, destination| fs::hard_link(source, destination),
+        )
+        .unwrap();
+
+        assert!(written);
+        assert_eq!(fs::read(&destination).unwrap(), b"migrated");
         assert!(!temporary.exists());
     }
 }

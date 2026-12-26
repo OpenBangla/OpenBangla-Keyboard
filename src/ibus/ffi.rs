@@ -220,11 +220,21 @@ std::thread_local! {
         const { std::cell::Cell::new(false) };
     static NATIVE_REENTRANCY_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+    static NATIVE_UNREF_REENTRANCY_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 fn run_native_reentrancy_hook() {
     let hook = NATIVE_REENTRANCY_HOOK.with(|slot| slot.take());
+    if let Some(mut hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn run_native_unref_reentrancy_hook() {
+    let hook = NATIVE_UNREF_REENTRANCY_HOOK.with(|slot| slot.take());
     if let Some(mut hook) = hook {
         hook();
     }
@@ -775,23 +785,24 @@ impl NativeSession {
 
         let mut candidates = Vec::new();
         for index in 0..count {
+            if self.destroyed.load(Ordering::SeqCst) {
+                return None;
+            }
             let text = unsafe { ibus_lookup_table_get_candidate(self.table, index as c_uint) };
-            if text.is_null() || self.destroyed.load(Ordering::SeqCst) {
+            if !self.native_call_finished() || text.is_null() {
                 return None;
             }
             // Keep the borrowed candidate alive while a reentrant callback can
             // replace the table. The bytes are copied before the reference is
             // released, so no native pointer escapes this snapshot.
             let text = unsafe { g_object_ref(text as *mut c_void) as *mut IBusText };
-            if text.is_null() {
-                return None;
-            }
             let bytes = (|| {
-                if self.destroyed.load(Ordering::SeqCst) || !self.native_call_finished() {
+                // The unref below is reached on every return from this closure.
+                if !self.native_call_finished() || text.is_null() {
                     return None;
                 }
                 let value = unsafe { ibus_text_get_text(text) };
-                if self.destroyed.load(Ordering::SeqCst) || value.is_null() {
+                if !self.native_call_finished() || value.is_null() {
                     return None;
                 }
                 let bytes = unsafe { CStr::from_ptr(value) }.to_bytes().to_vec();
@@ -800,8 +811,15 @@ impl NativeSession {
                 }
                 Some(bytes)
             })();
-            unsafe {
-                g_object_unref(text as *mut c_void);
+            if !text.is_null() {
+                unsafe {
+                    g_object_unref(text as *mut c_void);
+                }
+                #[cfg(test)]
+                run_native_unref_reentrancy_hook();
+                if self.destroyed.load(Ordering::SeqCst) || !self.native_call_finished() {
+                    return None;
+                }
             }
             candidates.push(bytes?);
         }
@@ -2384,6 +2402,43 @@ mod tests {
     }
 
     #[test]
+    fn table_state_stops_after_reentrant_destroy_during_candidate_release() {
+        const CHILD_ENV: &str = "OPENBANLA_KEYBOARD_TABLE_STATE_CHILD";
+
+        if env::var_os(CHILD_ENV).is_some() {
+            unsafe {
+                let session = adapter_session(2, 2, 0);
+                let native = session.native.clone();
+                let _hook = set_native_unref_reentrancy_hook(move || native.destroy());
+
+                assert_eq!(session.native.table_state(), None);
+                assert!(session.native.destroyed.load(Ordering::SeqCst));
+            }
+            return;
+        }
+
+        // A disposed iBus lookup table can crash on the next getter. Run the
+        // native case in a child so that regression is visible without killing
+        // the rest of the test process.
+        let output = Command::new(env::current_exe().expect("test executable missing"))
+            .args([
+                "--exact",
+                "ibus::ffi::tests::table_state_stops_after_reentrant_destroy_during_candidate_release",
+                "--nocapture",
+            ])
+            .env(CHILD_ENV, "1")
+            .output()
+            .expect("could not run native table-state regression");
+        assert!(
+            output.status.success(),
+            "native regression child failed: {}\n{}{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn handled_key_stays_handled_and_resets_after_ui_failure() {
         unsafe {
             let mut session = adapter_session(1, 1, 0);
@@ -2496,11 +2551,17 @@ mod tests {
     impl Drop for NativeReentrancyHookGuard {
         fn drop(&mut self) {
             NATIVE_REENTRANCY_HOOK.with(|slot| *slot.borrow_mut() = None);
+            NATIVE_UNREF_REENTRANCY_HOOK.with(|slot| *slot.borrow_mut() = None);
         }
     }
 
     fn set_native_reentrancy_hook(hook: impl FnMut() + 'static) -> NativeReentrancyHookGuard {
         NATIVE_REENTRANCY_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        NativeReentrancyHookGuard
+    }
+
+    fn set_native_unref_reentrancy_hook(hook: impl FnMut() + 'static) -> NativeReentrancyHookGuard {
+        NATIVE_UNREF_REENTRANCY_HOOK.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
         NativeReentrancyHookGuard
     }
 
@@ -2610,7 +2671,6 @@ mod tests {
 
             assert!(result.is_ok());
             assert!(native.destroyed.load(Ordering::SeqCst));
-            assert_eq!(ibus_lookup_table_get_number_of_candidates(native.table), 0);
             drop(native);
             drop(runtime);
         }
