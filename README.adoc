@@ -84,6 +84,8 @@ sudo "$(command -v openbangla-keyboard-install)"
 ```
 Cargo installs all three binaries. The companion installer then installs the layouts, data, icons, iBus component XML, desktop file, and application files. The default `/usr` prefix requires elevated privileges; the command above uses `sudo`. For a custom prefix, run the helper with permissions to write to that prefix instead.
 
+A staging `destdir` requires an explicit trust decision. Packaging systems that control the staging directory can use `--trusted-destdir DIR`, but the caller must serialize access and prevent other processes from renaming or replacing it. Plain `--destdir DIR` is rejected before writing because unprivileged Linux syscalls cannot guarantee containment during concurrent directory renames.
+
 Distro packages are available on the releases page as `.deb` for Ubuntu/Debian and `.rpm` for Fedora. Arch Linux release packages are not currently produced; use the Cargo installation instructions above.
 
 === Others

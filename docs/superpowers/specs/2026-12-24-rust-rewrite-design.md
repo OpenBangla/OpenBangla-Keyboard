@@ -64,6 +64,10 @@ Cargo Git dependency.
   layout conversion and the existing completion setting. Migration publication
   never uses check-then-rename; non-Linux fallback requires hard-link support
   and otherwise returns an error without replacing user data.
+- A staging `destdir` is accepted only through the explicit trusted installation
+  API or `--trusted-destdir`. The caller must serialize access and prevent
+  concurrent renames or replacement; plain `--destdir` fails before writing
+  because unprivileged Linux syscalls cannot provide that containment guarantee.
 - Keep the existing DEB/RPM package artifacts and release workflow inputs. Do
   not produce official Arch Linux packages.
 

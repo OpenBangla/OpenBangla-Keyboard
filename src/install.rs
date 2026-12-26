@@ -24,12 +24,19 @@ pub struct InstallOptions {
     pub destdir: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DestinationTrust {
+    Untrusted,
+    Trusted,
+}
+
 /// An error encountered while installing the companion data files.
 #[derive(Debug)]
 pub enum InstallError {
     Io(io::Error),
     InvalidPrefix(PathBuf),
     InvalidDestination(PathBuf),
+    UntrustedDestination(PathBuf),
     MissingExecutable(PathBuf),
 }
 
@@ -47,6 +54,11 @@ impl fmt::Display for InstallError {
                 "installation destination escapes the staging directory or contains unsupported path components: {}",
                 path.display()
             ),
+            Self::UntrustedDestination(path) => write!(
+                formatter,
+                "destination requires an explicit trusted-destination assertion because concurrent renames cannot be contained safely: {}",
+                path.display()
+            ),
             Self::MissingExecutable(path) => write!(
                 formatter,
                 "required application executable is missing: {}; expected ibus-openbangla and openbangla-gui beside openbangla-keyboard-install",
@@ -60,9 +72,10 @@ impl std::error::Error for InstallError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::InvalidPrefix(_) | Self::InvalidDestination(_) | Self::MissingExecutable(_) => {
-                None
-            }
+            Self::InvalidPrefix(_)
+            | Self::InvalidDestination(_)
+            | Self::UntrustedDestination(_)
+            | Self::MissingExecutable(_) => None,
         }
     }
 }
@@ -102,11 +115,21 @@ const ELOOP: i32 = 40;
 std::thread_local! {
     static DESTINATION_WRITE_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
         const { std::cell::RefCell::new(None) };
+    static DESTINATION_ROOT_OPEN_HOOK: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
 fn run_destination_write_hook() {
     let hook = DESTINATION_WRITE_HOOK.with(|slot| slot.take());
+    if let Some(mut hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn run_destination_root_open_hook() {
+    let hook = DESTINATION_ROOT_OPEN_HOOK.with(|slot| slot.take());
     if let Some(mut hook) = hook {
         hook();
     }
@@ -178,7 +201,9 @@ const ICON_FILES: &[(&str, &[u8])] = &[
 /// Install data and copy the application binaries beside the running helper.
 ///
 /// `destdir` stages the installation below a directory without changing the
-/// prefix written into the desktop and iBus metadata.
+/// prefix written into the desktop and iBus metadata. A `destdir` requires
+/// [`install_trusted`] because the installer cannot contain concurrent directory
+/// renames with unprivileged Linux syscalls alone.
 pub fn install(options: &InstallOptions) -> Result<(), InstallError> {
     let executable = env::current_exe()?;
     let executable_dir = executable.parent().ok_or_else(|| {
@@ -190,15 +215,57 @@ pub fn install(options: &InstallOptions) -> Result<(), InstallError> {
     install_with_executable_dir(options, executable_dir)
 }
 
+/// Install with an explicitly trusted destination.
+///
+/// The caller must serialize all access to `destdir` and prevent other
+/// processes from renaming or replacing it, for example with external
+/// serialization or a privileged mount-pinned destination. This is a trust
+/// assertion; the installer cannot enforce that contract itself.
+pub fn install_trusted(options: &InstallOptions) -> Result<(), InstallError> {
+    let executable = env::current_exe()?;
+    let executable_dir = executable.parent().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "current executable has no parent directory",
+        )
+    })?;
+    install_trusted_with_executable_dir(options, executable_dir)
+}
+
 /// Install using a specific directory containing the sibling applications.
 ///
 /// This is useful for packaging and tests; normal helper execution uses
-/// [`install`], which locates the directory through `current_exe()`.
+/// [`install`], which locates the directory through `current_exe()`. This
+/// entry point rejects `destdir`; use [`install_trusted_with_executable_dir`]
+/// only when the caller provides the serialization contract.
 #[doc(hidden)]
 pub fn install_with_executable_dir(
     options: &InstallOptions,
     executable_dir: &Path,
 ) -> Result<(), InstallError> {
+    install_with_executable_dir_impl(options, executable_dir, DestinationTrust::Untrusted)
+}
+
+/// Install with a specific executable directory and an explicitly trusted
+/// destination. See [`install_trusted`] for the caller's serialization contract.
+#[doc(hidden)]
+pub fn install_trusted_with_executable_dir(
+    options: &InstallOptions,
+    executable_dir: &Path,
+) -> Result<(), InstallError> {
+    install_with_executable_dir_impl(options, executable_dir, DestinationTrust::Trusted)
+}
+
+fn install_with_executable_dir_impl(
+    options: &InstallOptions,
+    executable_dir: &Path,
+    trust: DestinationTrust,
+) -> Result<(), InstallError> {
+    if options.destdir.is_some() && trust == DestinationTrust::Untrusted {
+        return Err(InstallError::UntrustedDestination(
+            options.destdir.clone().unwrap(),
+        ));
+    }
     let data_dir = metadata_data_dir(options)?;
 
     // Check both inputs before writing anything so a missing sibling cannot
@@ -228,6 +295,7 @@ pub fn install_with_executable_dir(
             options,
             Path::new("share/openbangla-keyboard/layouts").join(name),
             contents,
+            trust,
         )?;
     }
     for (name, contents) in DATA_FILES {
@@ -235,30 +303,34 @@ pub fn install_with_executable_dir(
             options,
             Path::new("share/openbangla-keyboard/data").join(name),
             contents,
+            trust,
         )?;
     }
     for (name, contents) in ICON_FILES {
-        write_file(options, Path::new(name), contents)?;
+        write_file(options, Path::new(name), contents, trust)?;
     }
 
     write_file(
         options,
         Path::new("share/ibus/component/openbangla.xml"),
         ibus_xml.as_bytes(),
+        trust,
     )?;
     write_file(
         options,
         Path::new("share/applications/openbangla-keyboard.desktop"),
         desktop.as_bytes(),
+        trust,
     )?;
     write_file(
         options,
         Path::new("share/metainfo/io.github.openbangla.keyboard.metainfo.xml"),
         include_bytes!("../data/io.github.openbangla.keyboard.metainfo.xml"),
+        trust,
     )?;
 
     for name in APPLICATION_BINARIES {
-        copy_executable(options, executable_dir, name)?;
+        copy_executable(options, executable_dir, name, trust)?;
     }
 
     Ok(())
@@ -463,7 +535,13 @@ struct Destination {
 fn destination_path(
     options: &InstallOptions,
     relative: impl AsRef<Path>,
+    trust: DestinationTrust,
 ) -> Result<Destination, InstallError> {
+    if options.destdir.is_some() && trust == DestinationTrust::Untrusted {
+        return Err(InstallError::UntrustedDestination(
+            options.destdir.clone().unwrap(),
+        ));
+    }
     validate_prefix(&options.prefix)?;
     let relative = relative.as_ref();
     if relative.is_absolute()
@@ -572,6 +650,8 @@ fn open_destination_root(
     if actual_root != canonical_root {
         return Err(InstallError::InvalidDestination(root.to_path_buf()));
     }
+    #[cfg(test)]
+    run_destination_root_open_hook();
     Ok(file)
 }
 
@@ -660,8 +740,9 @@ fn write_file(
     options: &InstallOptions,
     relative: impl AsRef<Path>,
     contents: &[u8],
+    trust: DestinationTrust,
 ) -> Result<(), InstallError> {
-    let destination = destination_path(options, relative)?;
+    let destination = destination_path(options, relative, trust)?;
     #[cfg(test)]
     run_destination_write_hook();
     write_destination(&destination, contents, None)
@@ -671,9 +752,14 @@ fn copy_executable(
     options: &InstallOptions,
     executable_dir: &Path,
     name: &str,
+    trust: DestinationTrust,
 ) -> Result<(), InstallError> {
     let source = executable_dir.join(name);
-    let destination = destination_path(options, Path::new("share/openbangla-keyboard").join(name))?;
+    let destination = destination_path(
+        options,
+        Path::new("share/openbangla-keyboard").join(name),
+        trust,
+    )?;
     if source == destination.path {
         return Ok(());
     }
@@ -714,7 +800,50 @@ mod tests {
     impl Drop for HookGuard {
         fn drop(&mut self) {
             DESTINATION_WRITE_HOOK.with(|slot| *slot.borrow_mut() = None);
+            DESTINATION_ROOT_OPEN_HOOK.with(|slot| *slot.borrow_mut() = None);
         }
+    }
+
+    #[test]
+    fn write_rejects_untrusted_destdir_before_root_open() {
+        use std::{cell::Cell, rc::Rc};
+
+        let dir = TestDir::new();
+        let destdir = dir.0.join("dest");
+        let moved = dir.0.join("moved");
+        let outside = dir.0.join("outside");
+        fs::create_dir_all(&destdir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let options = InstallOptions {
+            prefix: PathBuf::from("/usr"),
+            destdir: Some(destdir.clone()),
+        };
+        let _guard = HookGuard;
+        let hook_ran = Rc::new(Cell::new(false));
+        let hook_ran_clone = Rc::clone(&hook_ran);
+        let hook_destdir = destdir.clone();
+        let hook_moved = moved.clone();
+        let hook_outside = outside.clone();
+        DESTINATION_ROOT_OPEN_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move || {
+                hook_ran_clone.set(true);
+                fs::rename(&hook_destdir, &hook_moved).unwrap();
+                std::os::unix::fs::symlink(&hook_outside, &hook_destdir).unwrap();
+            }));
+        });
+
+        let result = write_file(
+            &options,
+            "share/test.txt",
+            b"must not escape",
+            DestinationTrust::Untrusted,
+        );
+
+        assert!(matches!(result, Err(InstallError::UntrustedDestination(_))));
+        assert!(!hook_ran.get(), "untrusted destination reached root open");
+        assert!(!destdir.join("usr/share/test.txt").exists());
+        assert!(!moved.join("usr/share/test.txt").exists());
+        assert!(!outside.join("usr/share/test.txt").exists());
     }
 
     #[test]
@@ -738,7 +867,12 @@ mod tests {
             }));
         });
 
-        let result = write_file(&options, "share/test.txt", b"must not escape");
+        let result = write_file(
+            &options,
+            "share/test.txt",
+            b"must not escape",
+            DestinationTrust::Trusted,
+        );
 
         assert!(result.is_err(), "replacement destdir root was followed");
         assert!(!outside.join("usr/share/test.txt").exists());
@@ -766,7 +900,12 @@ mod tests {
             }));
         });
 
-        let result = write_file(&options, "share/test.txt", b"must not escape");
+        let result = write_file(
+            &options,
+            "share/test.txt",
+            b"must not escape",
+            DestinationTrust::Trusted,
+        );
 
         assert!(result.is_err(), "symlink replacement was followed");
         assert!(!outside.join("test.txt").exists());

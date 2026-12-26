@@ -139,13 +139,18 @@
 
 **Interfaces:**
 - `InstallOptions { prefix: PathBuf, destdir: Option<PathBuf> }`
-- `install(options: &InstallOptions) -> Result<(), InstallError>`
-- CLI: `openbangla-keyboard-install [--prefix /usr] [--destdir DIR]`
+- `install(options: &InstallOptions) -> Result<(), InstallError>` rejects an
+  untrusted `destdir` before writing.
+- `install_trusted(options: &InstallOptions) -> Result<(), InstallError>` is the
+  explicit caller-serialized destination entry point.
+- CLI: `openbangla-keyboard-install [--prefix /usr] [--trusted-destdir DIR]`;
+  plain `--destdir` is rejected with guidance to use the trusted form only
+  under the caller's serialization contract.
 
 - [ ] **Step 1: Write a failing `installer_uses_embedded_data_with_destdir` test.** Use a temporary destination and assert data, icons, iBus XML, and desktop file contents.
 - [ ] **Step 2: Implement embedded installation.** Use `include_bytes!`/`include_str!` for `data/` and substitute version `2.0.0` and the selected prefix in templates.
 - [ ] **Step 3: Run `cargo test --locked`.** Expected: PASS.
-- [ ] **Step 4: Verify Cargo installation.** Install into a temporary `CARGO_INSTALL_ROOT`, run the helper with `--destdir`, and verify the files; expected: PASS.
+- [ ] **Step 4: Verify Cargo installation.** Install into a temporary `CARGO_INSTALL_ROOT`, run the helper with `--trusted-destdir` under the caller's serialization contract, and verify the files; expected: PASS.
 - [ ] **Step 5: Commit.** Stage `src/install.rs`, `src/bin/openbangla-keyboard-install.rs`, `tests/install.rs`, `src/lib.rs`, and `Cargo.toml`; commit `feat: add Cargo installation helper`.
 
 ## Task 8: Distro packaging, workflows, and documentation

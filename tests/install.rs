@@ -5,7 +5,9 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-use openbangla_keyboard::install::{install_with_executable_dir, InstallError, InstallOptions};
+use openbangla_keyboard::install::{
+    install_trusted_with_executable_dir, install_with_executable_dir, InstallError, InstallOptions,
+};
 
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
@@ -77,7 +79,7 @@ fn installer_uses_embedded_data_with_destdir() {
         destdir: Some(destdir.clone()),
     };
 
-    install_with_executable_dir(&options, &executable_dir).unwrap();
+    install_trusted_with_executable_dir(&options, &executable_dir).unwrap();
 
     let prefix = destdir.join("opt/openbangla");
     let data_dir = prefix.join("share/openbangla-keyboard");
@@ -131,6 +133,60 @@ fn installer_uses_embedded_data_with_destdir() {
 }
 
 #[test]
+fn installer_rejects_untrusted_destdir_before_writing() {
+    let dir = TestDir::new("untrusted-destdir");
+    let destdir = dir.path().join("dest");
+    let executable_dir = dir.path().join("cargo-bin");
+    make_fake_executables(&executable_dir);
+    let options = InstallOptions {
+        prefix: PathBuf::from("/usr"),
+        destdir: Some(destdir.clone()),
+    };
+
+    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+
+    assert!(error.to_string().contains("trusted"), "{error}");
+    assert!(!destdir.exists());
+}
+
+#[test]
+fn cli_rejects_untrusted_destdir() {
+    let dir = TestDir::new("cli-untrusted-destdir");
+    let destdir = dir.path().join("dest");
+    let executable_dir = dir.path().join("cargo-bin");
+    fs::create_dir_all(&executable_dir).unwrap();
+    let helper = executable_dir.join("openbangla-keyboard-install");
+    fs::copy(env!("CARGO_BIN_EXE_openbangla-keyboard-install"), &helper).unwrap();
+    make_fake_executables(&executable_dir);
+
+    let output = Command::new(helper)
+        .args(["--prefix", "/usr", "--destdir"])
+        .arg(&destdir)
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("trusted"));
+    assert!(!destdir.exists());
+}
+
+#[test]
+fn cli_help_advertises_only_trusted_destdir() {
+    let dir = TestDir::new("cli-help");
+    let executable_dir = dir.path().join("cargo-bin");
+    fs::create_dir_all(&executable_dir).unwrap();
+    let helper = executable_dir.join("openbangla-keyboard-install");
+    fs::copy(env!("CARGO_BIN_EXE_openbangla-keyboard-install"), &helper).unwrap();
+
+    let output = Command::new(helper).arg("--help").output().unwrap();
+
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("--trusted-destdir DIR"));
+    assert!(!stdout.contains("--destdir DIR"));
+}
+
+#[test]
 fn cli_copies_sibling_executables_and_writes_matching_metadata() {
     let dir = TestDir::new("cli");
     let destdir = dir.path().join("dest");
@@ -143,7 +199,7 @@ fn cli_copies_sibling_executables_and_writes_matching_metadata() {
     let output = Command::new(helper)
         .arg("--prefix")
         .arg("/usr")
-        .arg("--destdir")
+        .arg("--trusted-destdir")
         .arg(&destdir)
         .output()
         .unwrap();
@@ -182,7 +238,7 @@ fn installer_fails_clearly_when_sibling_executables_are_missing() {
         destdir: Some(destdir.clone()),
     };
 
-    let error = install_with_executable_dir(&options, dir.path()).unwrap_err();
+    let error = install_trusted_with_executable_dir(&options, dir.path()).unwrap_err();
 
     assert!(matches!(error, InstallError::MissingExecutable(_)));
     assert!(error.to_string().contains("ibus-openbangla"));
@@ -200,7 +256,7 @@ fn installer_escapes_metadata_for_spaces_and_xml_characters() {
         destdir: Some(destdir.clone()),
     };
 
-    install_with_executable_dir(&options, &executable_dir).unwrap();
+    install_trusted_with_executable_dir(&options, &executable_dir).unwrap();
 
     let prefix = destdir.join("opt/open bangla&<test>");
     let ibus_xml = fs::read_to_string(prefix.join("share/ibus/component/openbangla.xml")).unwrap();
@@ -223,7 +279,7 @@ fn installer_rejects_placeholder_like_prefixes() {
         destdir: Some(destdir.clone()),
     };
 
-    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+    let error = install_trusted_with_executable_dir(&options, &executable_dir).unwrap_err();
 
     assert!(matches!(error, InstallError::InvalidPrefix(_)));
     assert!(!destdir.exists());
@@ -240,7 +296,7 @@ fn installer_rejects_prefixes_that_cannot_be_desktop_executables() {
         destdir: Some(destdir.clone()),
     };
 
-    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+    let error = install_trusted_with_executable_dir(&options, &executable_dir).unwrap_err();
 
     assert!(matches!(error, InstallError::InvalidPrefix(_)));
     assert!(!destdir.exists());
@@ -262,7 +318,7 @@ fn installer_rejects_relative_and_parent_prefixes() {
             destdir: Some(destdir.clone()),
         };
 
-        let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+        let error = install_trusted_with_executable_dir(&options, &executable_dir).unwrap_err();
 
         assert!(matches!(error, InstallError::InvalidPrefix(_)), "{prefix}");
         assert!(!destdir.exists(), "{prefix}");
@@ -279,7 +335,7 @@ fn installer_rejects_destdir_parent_components() {
         destdir: Some(dir.path().join("dest/../escape")),
     };
 
-    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+    let error = install_trusted_with_executable_dir(&options, &executable_dir).unwrap_err();
 
     assert!(matches!(error, InstallError::InvalidDestination(_)));
     assert!(!dir.path().join("escape").exists());
@@ -296,7 +352,7 @@ fn cli_accepts_a_relative_destdir() {
 
     let output = Command::new(&helper)
         .current_dir(dir.path())
-        .args(["--prefix", "/usr", "--destdir", "stage"])
+        .args(["--prefix", "/usr", "--trusted-destdir", "stage"])
         .output()
         .unwrap();
 
@@ -323,7 +379,7 @@ fn cli_accepts_normalized_relative_destdir() {
 
         let output = Command::new(&helper)
             .current_dir(dir.path())
-            .args(["--prefix", "/usr", "--destdir", destdir])
+            .args(["--prefix", "/usr", "--trusted-destdir", destdir])
             .output()
             .unwrap();
 
@@ -357,7 +413,7 @@ fn installer_rejects_symlink_escape_below_destdir() {
         destdir: Some(destdir),
     };
 
-    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+    let error = install_trusted_with_executable_dir(&options, &executable_dir).unwrap_err();
 
     assert!(matches!(error, InstallError::InvalidDestination(_)));
     assert!(!outside
@@ -381,7 +437,7 @@ fn installer_allows_a_symlinked_destdir_root() {
         destdir: Some(destdir_link),
     };
 
-    install_with_executable_dir(&options, &executable_dir).unwrap();
+    install_trusted_with_executable_dir(&options, &executable_dir).unwrap();
 
     assert!(actual_destdir
         .join("usr/share/openbangla-keyboard/data/dictionary.json")
