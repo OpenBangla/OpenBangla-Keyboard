@@ -1,10 +1,28 @@
 #!/bin/bash
 ORG='openbangla'
 PACKAGE='openbangla-keyboard'
-DISTLIST=(ubuntu debian fedora archlinux)
+DISTLIST=(ubuntu debian fedora)
 RELEASE_VERSION=$(cat version.txt | head -n1)
+
+install_publish_dependencies() {
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq
+        apt-get install -y jq rpm
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y jq rpm
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install jq rpm
+    elif command -v pacman >/dev/null 2>&1; then
+        # Arch is supported only as a publishing host, not as a release target.
+        pacman -Sy --noconfirm --needed jq rpm
+    else
+        echo "No supported package manager found for jq and rpm" >&2
+        return 1
+    fi
+}
+
 jfrog bt config --user "$BINTRAY_USER" --key "$BINTRAY_APIKEY" --licenses 'GPL-3.0'
-pacman -Syyuu --noconfirm --needed jq rpm
+install_publish_dependencies || exit 1
 cd artifact
 
 gpgImport () {
@@ -55,25 +73,7 @@ pubRpm () {
     done
 }
 
-pubArch () {
-    gpgImport
-    ARCH='x86_64'
-    # only one file should be listed anyway
-    for PKG in $(ls -1 ./*${REPO}* 2>/dev/null); do
-        # get repo metadata from the "meta" version, creating it if necessary
-        [[ $(jfrog bt version-show "${PACKAGE_PATH}/meta" 2> /dev/null) ]] \
-        || jfrog bt version-create --vcs-tag "0.0.0" --desc "archlinux repo metadata" "${PACKAGE_PATH}/meta"
-        jfrog bt download-ver "${PACKAGE_PATH}/meta"
-        if [ -d "$ARCH" ]; then
-            mv "$ARCH" meta
-        fi
-        mkdir -p meta
-        gpg --detach-sign --no-armor -u "$BINTRAY_GPG_ID" "$PKG"
-        repo-add -p -s -k "$BINTRAY_GPG_ID" "meta/${ORG}.db.tar.gz" "$PKG"
-        jfrog bt upload --publish --override "meta/*" "${PACKAGE_PATH}/meta" "${ARCH}/"
-        jfrog bt upload --publish --override "${PKG}*" "${VERSION_PATH}" "${ARCH}/"
-    done
-}
+
 
 for REPO in ${DISTLIST[*]}; do
     PACKAGE_PATH="${ORG}/${REPO}/${PACKAGE}"
@@ -86,7 +86,5 @@ for REPO in ${DISTLIST[*]}; do
         pubDeb
     elif [ $REPO == fedora ]; then
         pubRpm
-    elif [ $REPO == archlinux ]; then
-        pubArch
     fi
 done

@@ -1,0 +1,22 @@
+[package]
+name = "openbangla-keyboard"
+version = "2.0.0"
+edition = "2021"
+rust-version = "1.75"
+license = "GPL-3.0-or-later"
+description = "Bengali input method for Linux and iBus"
+
+[[bin]]
+name = "openbangla-keyboard-install"
+path = "src/bin/openbangla-keyboard-install.rs"
+
+[dependencies]
+gtk = "0.18"
+# Rustls-backed HTTPS updates; ureq 2.12.1 supports Rust 1.71+.
+ureq = { version = "=2.12.1", default-features = false, features = ["tls"] }
+# Decode legacy layout images without requiring a system libzstd.
+zstd = { version = "0.13", default-features = false }
+riti = { git = "https://github.com/OpenBangla/riti", branch = "master" }
+# Keep the transitive RNG stack compatible with the declared Rust 1.75 minimum.
+ahash = "=0.8.11"
+getrandom = "=0.2.17"

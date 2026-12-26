@@ -29,6 +29,8 @@ function get_distro {
       distro_str=${BASH_REMATCH[2]}
       if echo "$distro_str" | grep -qP '(?i).*(ubuntu|mint).*'; then
         distro_name='ubuntu'
+      elif echo "$distro_str" | grep -qP '(?i).*debian.*'; then
+        distro_name='debian'
       elif echo "$distro_str" | grep -qP '(?i).*fedora.*'; then
         distro_name='fedora'
       elif echo "$distro_str" | grep -qP '(?i)^[''"]?(arch|manjaro|antergos|chakra|magpie|parabola|anarchy).*'; then
@@ -59,10 +61,10 @@ case $DISTRO_NAME in
   if [ $ID = "linuxmint" ]; then
    	VERSION_ID=$(grep DISTRIB_RELEASE /etc/upstream-release/lsb-release|cut -d= -f2)
   fi
-	  case ${VERSION_ID%%.*} in
-	  	25|24|23|22|21|20|18) VERSION_ID=${VERSION_ID%%.*}.04;UBUNTU_SUPPORTED=1;;
-	  	*) echo "This Ubuntu release \"$VERSION_ID\" is too young or too old for me to handle";exit 1;;
-	  esac
+  case ${VERSION_ID} in
+    26.04|26) VERSION_ID=26.04;UBUNTU_SUPPORTED=1;;
+    *) echo "This Ubuntu release \"$VERSION_ID\" is not in the release matrix (supported: 26.04)";exit 1;;
+  esac
   if [[ $UBUNTU_SUPPORTED = 1 ]]; then
     wget -q --show-progress "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-ubuntu${VERSION_ID}.deb" -O "$HOME/OpenBangla.deb"
     sudo apt install "$HOME/OpenBangla.deb"
@@ -71,13 +73,31 @@ case $DISTRO_NAME in
     echo "Ubuntu version not supported ($VERSION_ID)."
   fi
   ;;
+("debian")
+  # VERSION_ID is sourced from /etc/os-release; release artifacts use debian12 or debian13.
+  source /etc/os-release
+  VERSION_ID=${VERSION_ID%%.*}
+  case $VERSION_ID in
+    12|13) ;;
+    *) echo "This Debian release \"$VERSION_ID\" is not in the release matrix";exit 1;;
+  esac
+  wget -q --show-progress "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-debian${VERSION_ID}.deb" -O "$HOME/OpenBangla.deb"
+  sudo apt install "$HOME/OpenBangla.deb"
+  mv -f "$HOME/OpenBangla.deb" /tmp/
+  ;;
 ("arch")
-  wget -q --show-progress "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-archlinux.pkg.tar.zst" -O /tmp/OpenBangla.pkg.tar.zst
-  sudo pacman -U /tmp/OpenBangla.pkg.tar.zst
+  echo "Arch Linux release packages are not currently produced; use the Cargo installation instructions instead."
+  exit 1
   ;;
 ("fedora")
-  # fedora version check ?
-  wget -q  "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-fedora38.rpm" -O /tmp/OpenBangla.rpm
+  # Fedora artifacts use the running release, for example fedora45.rpm.
+  source /etc/os-release
+  VERSION_ID=${VERSION_ID%%.*}
+  case $VERSION_ID in
+    45) ;;
+    *) echo "This Fedora release \"$VERSION_ID\" is not in the release matrix (supported: 45)";exit 1;;
+  esac
+  wget -q --show-progress "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-fedora${VERSION_ID}.rpm" -O /tmp/OpenBangla.rpm
   sudo dnf install /tmp/OpenBangla.rpm
   ;;
 (*)

@@ -1,43 +1,39 @@
-#! /bin/bash
-RELEASE_VERSION=$(cat version.txt | head -n1)
+#!/bin/bash
+set -e
+
+RELEASE_VERSION=$(head -n1 version.txt)
 # follow cmake PACKAGE_FILE_NAME directive in main repo
 RELEASE_STUB="OpenBangla-Keyboard_${RELEASE_VERSION}-"
 
+install_rust() {
+    # Distro Rust packages can be older than the project's Rust 1.75 minimum.
+    curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain 1.75.0 --no-modify-path
+    export PATH="$HOME/.cargo/bin:$PATH"
+}
+
+build_cargo() {
+    cd "$GITHUB_WORKSPACE"
+    cargo build --release --locked
+}
+
 makeDeb () {
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}.deb"
-    apt-get -y install build-essential cmake libibus-1.0-dev libzstd-dev ninja-build curl qtbase5-dev qtchooser qt5-qmake qtbase5-dev-tools file
-    curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
-    cmake -H"$GITHUB_WORKSPACE" -B/build -GNinja -DCPACK_GENERATOR=DEB
+    apt-get -y install gcc libc6-dev cmake libgtk-3-dev libibus-1.0-dev libglib2.0-dev ninja-build curl pkg-config dpkg-dev ca-certificates file
+    install_rust
+    build_cargo
+    cmake -S "$GITHUB_WORKSPACE" -B /build -GNinja -DCPACK_GENERATOR=DEB
     ninja package -C /build
     RELEASE_FILE="/build/${RELEASE_FILENAME}"
 }
 
 makeRpm () {
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}.rpm"
-    dnf install -y --allowerasing @buildsys-build cmake ibus-devel libzstd-devel qt5-qtdeclarative-devel ninja-build curl
-    curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
-    cmake -H"$GITHUB_WORKSPACE" -B/build -GNinja -DCPACK_GENERATOR=RPM
+    dnf install -y --allowerasing @buildsys-build gcc cmake gtk3-devel ibus-devel glib2-devel ninja-build curl pkgconf-pkg-config ca-certificates
+    install_rust
+    build_cargo
+    cmake -S "$GITHUB_WORKSPACE" -B /build -GNinja -DCPACK_GENERATOR=RPM
     ninja package -C /build
     RELEASE_FILE="/build/${RELEASE_FILENAME}"
-}
-
-makeArch () {
-    DIST=archlinux
-    echo "PACKAGER='OpenBangla Team <openbanglateam@gmail.com>'" >> /etc/makepkg.conf
-    PKGEXT=".pkg.tar.zst"
-    echo "PKGEXT='$PKGEXT'" >> /etc/makepkg.conf
-    RELEASE_FILENAME="${RELEASE_STUB}${DIST}${PKGEXT}"
-    pacman -S --noconfirm --needed base-devel cmake libibus zstd qt5-base rust curl
-    mkdir /build
-    cd /build
-    cp -fpr "$GITHUB_WORKSPACE" /build/src
-    cp "${GITHUB_WORKSPACE}/tools/PKGBUILD.stub" /build/PKGBUILD
-    sed -i "/pkgname=/a pkgver=\"${RELEASE_VERSION}\"" /build/PKGBUILD
-    useradd -m builder
-    chown -R builder:builder /build
-    sudo -u builder makepkg -fd --skipinteg
-    mv openbangla-keyboard-*${PKGEXT} ${RELEASE_FILENAME}
-    RELEASE_FILE=$(realpath "${RELEASE_FILENAME}")
 }
 
 if [[ $DIST =~ ^(ubuntu|debian) ]]; then
@@ -48,13 +44,12 @@ if [[ $DIST =~ ^(ubuntu|debian) ]]; then
     #DIST="${DIST}-${CODENAME}"
     BUILDFUNC=makeDeb
 elif [[ $DIST =~ ^fedora ]]; then
-    dnf -y --allowerasing distro-sync
+    dnf distro-sync -y --allowerasing
     dnf -y install git
     BUILDFUNC=makeRpm
 elif [[ $DIST =~ ^archlinux ]]; then
-    pacman -Syyu --noconfirm --needed
-    pacman -S --noconfirm --needed base git
-    BUILDFUNC=makeArch
+    echo "Arch Linux release packages are not currently produced; use the Cargo installation instructions instead."
+    exit 1
 fi
 
 DIST=${DIST/:/}
@@ -63,4 +58,3 @@ ${BUILDFUNC}
 DEPLOY_PATH="${GITHUB_WORKSPACE}/artifact"
 mkdir "$DEPLOY_PATH"
 mv "$RELEASE_FILE" "${DEPLOY_PATH}/"
-

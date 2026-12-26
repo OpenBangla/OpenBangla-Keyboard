@@ -1,14 +1,19 @@
 # Maintainer: OpenBangla Team <openbanglateam@gmail.com>
-# THIS IS A *PARTIAL* PKGBUILD TEMPLATE FOR CUSTOM AUTOBUILD PROCESS ONLY
+# INACTIVE TEMPLATE: DO NOT RUN makepkg FOR OFFICIAL RELEASES.
+# Official releases produce DEB/RPM packages for Ubuntu, Debian, and Fedora only.
+# Arch Linux release packages are not produced. This partial PKGBUILD is retained
+# solely for an explicitly custom, unofficial autobuild process.
 pkgname="openbangla-keyboard"
 pkgrel=1
 pkgdesc="An OpenSource, Unicode compliant Bengali Input Method"
 arch=('x86_64')
 url="https://openbangla.github.io"
 license=('GPL3')
-depends=('ibus' 'qt5-base' 'zstd')
+depends=('ibus' 'gtk3' 'glib2')
+makedepends=('cmake' 'rust' 'cargo')
 build() {
     cd "$srcdir"
+    cargo build --release --locked
     mkdir build && cd build
     cmake ..
     make
@@ -17,4 +22,3 @@ package() {
     cd "$srcdir"
     make -C build DESTDIR="$pkgdir" install
 }
-

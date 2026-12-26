@@ -52,8 +52,6 @@ jobs:
 
       - name: checkout-source
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
       - name: run-builder
         shell: bash
