@@ -312,6 +312,35 @@ fn cli_accepts_a_relative_destdir() {
 }
 
 #[test]
+fn cli_accepts_normalized_relative_destdir() {
+    for (label, destdir, expected) in [("dot", ".", "usr"), ("dot-stage", "./stage", "stage/usr")] {
+        let dir = TestDir::new(label);
+        let executable_dir = dir.path().join("cargo-bin");
+        let helper = executable_dir.join("openbangla-keyboard-install");
+        fs::create_dir_all(&executable_dir).unwrap();
+        fs::copy(env!("CARGO_BIN_EXE_openbangla-keyboard-install"), &helper).unwrap();
+        make_fake_executables(&executable_dir);
+
+        let output = Command::new(&helper)
+            .current_dir(dir.path())
+            .args(["--prefix", "/usr", "--destdir", destdir])
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "installer failed for {destdir}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(dir
+            .path()
+            .join(expected)
+            .join("share/openbangla-keyboard/data/dictionary.json")
+            .is_file());
+    }
+}
+
+#[test]
 fn installer_rejects_symlink_escape_below_destdir() {
     use std::os::unix::fs::symlink;
 
