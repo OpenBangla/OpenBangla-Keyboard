@@ -66,7 +66,7 @@ if [[ $DIST =~ ^(ubuntu|debian) ]]; then
     #DIST="${DIST}-${CODENAME}"
     BUILDFUNC=makeDeb
 elif [[ $DIST =~ ^fedora ]]; then
-    dnf -y --allowerasing distro-sync
+    dnf distro-sync -y --allowerasing
     dnf -y install git
     BUILDFUNC=makeRpm
 elif [[ $DIST =~ ^archlinux ]]; then
