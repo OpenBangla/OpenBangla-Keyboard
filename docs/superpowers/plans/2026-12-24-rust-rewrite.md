@@ -164,7 +164,7 @@
 ## Task 9: Remove the C++ implementation and submodule
 
 **Files:**
-- Delete after parity: `src/frontend/`, `src/shared/`, `src/engine/`, `.gitmodules`
+- Delete after compatibility review: `src/frontend/`, `src/shared/`, `src/engine/`, `.gitmodules`
 - Delete obsolete Rust CMake modules: `cmake/CMakeRustInformation.cmake`, `cmake/CMakeDetermineRustCompiler.cmake`, `cmake/CMakeTestRustCompiler.cmake`, `cmake/CMakeRustCompiler.cmake.in`, `cmake/FindRust.cmake`, `cmake/CargoLink.cmake`
 
 - [ ] **Step 1: Confirm Cargo builds, installer tests, and distro workflow results pass.** Do not delete the old implementation before this gate.
@@ -175,6 +175,6 @@
 ## Final verification
 
 - Run all local checks that the installed system libraries permit.
-- If the distro workflows have not run, ask before pushing; do not claim their results without build output. Inspect DEB/RPM/Arch artifacts when available.
+- If the distro workflows have not run, ask before pushing; do not claim their results without build output. Inspect DEB/RPM artifacts when available. Arch Linux release packages are not produced.
 - Perform an interactive iBus smoke test before claiming feature parity.
 - Do not push or perform branch operations without explicit instruction.

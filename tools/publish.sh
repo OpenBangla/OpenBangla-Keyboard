@@ -1,7 +1,7 @@
 #!/bin/bash
 ORG='openbangla'
 PACKAGE='openbangla-keyboard'
-DISTLIST=(ubuntu debian fedora archlinux)
+DISTLIST=(ubuntu debian fedora)
 RELEASE_VERSION=$(cat version.txt | head -n1)
 jfrog bt config --user "$BINTRAY_USER" --key "$BINTRAY_APIKEY" --licenses 'GPL-3.0'
 pacman -Syyuu --noconfirm --needed jq rpm
@@ -55,25 +55,7 @@ pubRpm () {
     done
 }
 
-pubArch () {
-    gpgImport
-    ARCH='x86_64'
-    # only one file should be listed anyway
-    for PKG in $(ls -1 ./*${REPO}* 2>/dev/null); do
-        # get repo metadata from the "meta" version, creating it if necessary
-        [[ $(jfrog bt version-show "${PACKAGE_PATH}/meta" 2> /dev/null) ]] \
-        || jfrog bt version-create --vcs-tag "0.0.0" --desc "archlinux repo metadata" "${PACKAGE_PATH}/meta"
-        jfrog bt download-ver "${PACKAGE_PATH}/meta"
-        if [ -d "$ARCH" ]; then
-            mv "$ARCH" meta
-        fi
-        mkdir -p meta
-        gpg --detach-sign --no-armor -u "$BINTRAY_GPG_ID" "$PKG"
-        repo-add -p -s -k "$BINTRAY_GPG_ID" "meta/${ORG}.db.tar.gz" "$PKG"
-        jfrog bt upload --publish --override "meta/*" "${PACKAGE_PATH}/meta" "${ARCH}/"
-        jfrog bt upload --publish --override "${PKG}*" "${VERSION_PATH}" "${ARCH}/"
-    done
-}
+
 
 for REPO in ${DISTLIST[*]}; do
     PACKAGE_PATH="${ORG}/${REPO}/${PACKAGE}"
@@ -86,7 +68,5 @@ for REPO in ${DISTLIST[*]}; do
         pubDeb
     elif [ $REPO == fedora ]; then
         pubRpm
-    elif [ $REPO == archlinux ]; then
-        pubArch
     fi
 done

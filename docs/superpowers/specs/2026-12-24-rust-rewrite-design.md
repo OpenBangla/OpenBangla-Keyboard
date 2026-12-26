@@ -12,16 +12,15 @@ Cargo Git dependency.
 
 ## Current state
 
-- The application is C++11 with a Qt 5 frontend and an iBus engine.
-- CMake builds the applications and CPack creates distro packages.
-- `src/engine/riti` is a Git submodule, currently pinned to
-  `1d0dd1cc6cb78bda64219116ef71a63329d627a3`, and is not initialized in this
-  checkout.
-- The C++ engine adapts iBus events to the `riti` C ABI. The Rust typing engine
-  itself already exists in `riti`.
-- CI builds on Ubuntu with GCC and Clang. Release builds use Ubuntu, Debian, and
-  Fedora containers and produce DEB, RPM, and (when enabled) Arch packages.
-- There is no Cargo package in this repository yet.
+- The C++ applications and engine adapter have been removed. Cargo builds the
+  Rust applications; CMake and CPack remain packaging-only helpers.
+- `Cargo.lock` pins `riti` to
+  `f0683f32121a45a5f1ebfd228aceab635262b7e2`.
+- CI builds on Ubuntu. Release workflows use Ubuntu, Debian, and Fedora
+  containers to produce DEB and RPM packages. Arch Linux release packages are
+  not produced; the Cargo installation instructions remain available.
+- Compilation and automated tests do not replace interactive iBus/GTK
+  verification or the full release matrix.
 
 ## Goals
 
@@ -120,18 +119,37 @@ autocorrect editing, and finally update/single-instance behavior.
 
 ## `riti` dependency
 
-Use the current `riti` repository as a Git dependency and commit the resolved
-revision in `Cargo.lock`:
+Use the `riti` repository as a Git dependency and keep the resolved revision in
+`Cargo.lock`:
 
 ```toml
 riti = { git = "https://github.com/OpenBangla/riti", branch = "master" }
 ```
 
-The old submodule revision is not a suitable direct Rust dependency because its
-crate only emits a `staticlib`; the current revision exposes a Rust library as
-well. Before deleting the submodule, compare the old and new typing behavior
-and data requirements. Any intentional `riti` upgrade must be a separate,
-tested change rather than an invisible part of the rewrite.
+The lockfile currently selects `f0683f32121a45a5f1ebfd228aceab635262b7e2`.
+The old submodule revision `1d0dd1cc6cb78bda64219116ef71a63329d627a3` only
+emits a `staticlib`, while the locked revision exposes the Rust `Config` and
+`RitiContext` APIs used by this rewrite.
+
+### Old/new comparison and upgrade decision
+
+A temporary comparison harness ran the same `h`, `e`, `l`, `p` key sequence
+against both revisions with empty user data. The first three suggestions matched.
+At `help`, the old revision returned `["হেল\u{9cd}প"]`, while the locked
+revision returned `["হেল\u{9cd}প", "🆘"]`. This is a typing difference, not
+parity evidence.
+
+The data requirements also differ. The old revision reads an external
+`data/avrophonetic.json` layout and runtime dictionary/autocorrect/suffix files.
+The locked revision embeds suffix and autocorrect data and uses the `upodesh`
+dictionary API, but its build script requires the `data/khipro-classic`
+submodule even for phonetic builds.
+
+**Upgrade decision for separate review:** retain the locked revision because the
+rewrite requires its Rust API. This is an intentional dependency upgrade, not a
+claim of old/new parity. The typing and data differences above require separate
+review before release; broader fixture comparison and interactive iBus testing
+remain verification gates.
 
 ## Build and packaging
 
@@ -142,10 +160,12 @@ tested change rather than an invisible part of the rewrite.
    CPack will use the same installation logic or an equivalent manifest.
 4. Adapt CI to run formatting, tests, and a locked release build.
 5. Adapt `tools/build.sh` and the release matrix to use the same Cargo build,
-   then create DEB/RPM/Arch packages with the existing package metadata.
+   then create DEB/RPM packages with the existing package metadata. Arch Linux
+   release packages are not produced; `tools/PKGBUILD.stub` is an inactive
+   custom-autobuild template only.
 6. Remove C++ compilation and the `riti` submodule only after Cargo builds and
-   package parity are confirmed. CMake/CPack may remain for packaging; the final
-   build must not require a C++ compiler.
+   package compatibility checks are confirmed. CMake/CPack may remain for
+   packaging; the final build must not require a C++ compiler.
 7. Document the two-step Cargo installation (`cargo install --path .`, then
    `openbangla-keyboard-install`) and the system libraries needed for iBus and
    the selected GUI toolkit in both README files.
@@ -165,8 +185,8 @@ tested change rather than an invisible part of the rewrite.
 ## Resolved design decisions
 
 - Use GTK 3 through Rust bindings for the frontend.
-- Use the current `riti` master revision through Cargo and lock its revision;
-  test compatibility before removing the old submodule.
+- Use the locked `riti` revision through Cargo. The old/new typing difference
+  and the separate upgrade review are recorded above; parity is not claimed.
 - Preserve migration from `~/.OpenBangla-Keyboard`, including old layout
   conversion and autocorrect/candidate-selection files.
 - Use a companion `openbangla-keyboard-install` helper to complete Cargo

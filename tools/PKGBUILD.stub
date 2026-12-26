@@ -1,5 +1,7 @@
 # Maintainer: OpenBangla Team <openbanglateam@gmail.com>
 # THIS IS A *PARTIAL* PKGBUILD TEMPLATE FOR CUSTOM AUTOBUILD PROCESS ONLY
+# Inactive for official releases: Arch Linux release packages are not produced.
+# Retained only as a packaging template for custom autobuild processes.
 pkgname="openbangla-keyboard"
 pkgrel=1
 pkgdesc="An OpenSource, Unicode compliant Bengali Input Method"
