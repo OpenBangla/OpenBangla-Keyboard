@@ -28,7 +28,7 @@ makeDeb () {
 
 makeRpm () {
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}.rpm"
-    dnf install -y --allowerasing @buildsys-build cmake gtk3-devel ibus-devel glib2-devel ninja-build curl pkgconf-pkg-config ca-certificates
+    dnf install -y --allowerasing @buildsys-build gcc cmake gtk3-devel ibus-devel glib2-devel ninja-build curl pkgconf-pkg-config ca-certificates
     install_rust
     build_cargo
     cmake -S "$GITHUB_WORKSPACE" -B /build -GNinja -DCPACK_GENERATOR=RPM
