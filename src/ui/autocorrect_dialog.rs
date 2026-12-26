@@ -165,7 +165,7 @@ fn update_sensitivity(replace: &Entry, with: &Entry, button: &Button) {
 /// leave the existing user file unchanged.
 pub fn show(parent: &Window) -> Result<(), UiError> {
     let system_path = system_autocorrect_path();
-    let user_path = Paths::user_data_dir().join("autocorrect.json");
+    let user_path = Paths::user_data_dir()?.join("autocorrect.json");
     let entries = Rc::new(RefCell::new(load_entries(&system_path, &user_path)?));
 
     let dialog = Dialog::with_buttons(

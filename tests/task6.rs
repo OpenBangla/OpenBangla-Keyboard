@@ -15,7 +15,7 @@ use openbangla_keyboard::{
     ui::{
         autocorrect_dialog::{load_entries, read_entries, save_user_entries, update_entry},
         layout_import::import_avro_layout,
-        single_instance::{acquire_at, Acquisition},
+        single_instance::{acquire, user_abstract_name, Acquisition},
         top_bar::{migrate_legacy_at_startup, migrate_legacy_at_startup_with},
         updater::{
             evaluate_update, fetch_update_info_from, is_update_available, notification_for_result,
@@ -113,7 +113,7 @@ fn update_metadata_and_version_comparison_match_the_legacy_format() {
 fn a_second_instance_is_detected_without_removing_the_first_socket() {
     let dir = TestDir::new("instance");
     let name = format!("openbangla-task6-{}", process::id());
-    let first = acquire_at(&name, dir.path()).unwrap();
+    let first = acquire(&name).unwrap();
     let guard = match first {
         Acquisition::Acquired(guard) => guard,
         Acquisition::AlreadyRunning => panic!("first acquisition was rejected"),
@@ -122,12 +122,12 @@ fn a_second_instance_is_detected_without_removing_the_first_socket() {
     assert!(!dir.path().join(&name).exists());
 
     assert!(matches!(
-        acquire_at(&name, dir.path()).unwrap(),
+        acquire(&name).unwrap(),
         Acquisition::AlreadyRunning
     ));
     drop(guard);
 
-    let third = acquire_at(&name, dir.path()).unwrap();
+    let third = acquire(&name).unwrap();
     assert!(matches!(third, Acquisition::Acquired(_)));
 }
 
@@ -249,11 +249,30 @@ fn rust_http_client_surfaces_request_errors() {
 }
 
 #[test]
-fn automatic_update_errors_are_not_suppressed() {
-    let notification = notification_for_result(Err("offline".to_owned()), false);
+fn automatic_update_errors_are_logged_but_not_shown() {
+    let notification = notification_for_result(Err("offline".to_owned()), false, true);
+
+    assert_eq!(notification, None);
+}
+
+#[test]
+fn manual_update_errors_remain_visible() {
+    let notification = notification_for_result(Err("offline".to_owned()), true, false);
 
     assert!(matches!(
         notification,
         Some(UpdateNotification::Error(message)) if message == "offline"
     ));
+}
+
+#[test]
+fn abstract_socket_names_are_isolated_by_uid() {
+    assert_eq!(
+        user_abstract_name("com.openbangla.keyboard", 1000),
+        "com.openbangla.keyboard.1000"
+    );
+    assert_ne!(
+        user_abstract_name("com.openbangla.keyboard", 1000),
+        user_abstract_name("com.openbangla.keyboard", 1001)
+    );
 }

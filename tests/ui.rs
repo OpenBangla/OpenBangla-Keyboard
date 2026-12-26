@@ -10,7 +10,10 @@ use std::{
     },
 };
 
-use openbangla_keyboard::{layout::discover_layouts, run_gui, settings::Settings, UiError};
+use openbangla_keyboard::{
+    layout::discover_layouts, run_gui, settings::Settings, ui::top_bar::reconcile_selected_layout,
+    UiError,
+};
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
@@ -154,4 +157,35 @@ fn frontend_layout_discovery_prefers_user_layout() {
 
     assert_eq!(layouts.len(), 1);
     assert_eq!(layouts[0].path, user.path().join("same.json"));
+}
+
+#[test]
+fn same_name_layout_override_updates_the_saved_engine_path() {
+    let _guard = env_lock();
+    let dir = TestDir::new("layout-override");
+    let system = dir.path().join("system");
+    let user = dir.path().join("user");
+    fs::create_dir_all(&system).unwrap();
+    fs::create_dir_all(&user).unwrap();
+    write_layout(&system.join("same.json"), "Same layout");
+    write_layout(&user.join("same.json"), "Same layout");
+    let layouts = discover_layouts(&system, &user).unwrap();
+    let mut settings = Settings {
+        layout_name: "Same layout".to_owned(),
+        layout_path: system.join("same.json"),
+        ..Settings::default()
+    };
+    let _env = EnvRestore::new(&[
+        ("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap())),
+        ("XDG_DATA_HOME", Some(dir.path().to_str().unwrap())),
+        ("HOME", Some(dir.path().to_str().unwrap())),
+    ]);
+
+    assert!(reconcile_selected_layout(&mut settings, &layouts));
+    assert_eq!(settings.layout_path, user.join("same.json"));
+    let config = settings.to_riti_config().unwrap();
+    assert_eq!(
+        config.get_layout_file_path(),
+        user.join("same.json").to_str().unwrap()
+    );
 }

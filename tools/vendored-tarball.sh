@@ -1,25 +1,25 @@
 #!/bin/bash
+set -euo pipefail
 
-git-archive-all source-vendored.tar.gz
+archive=source-vendored.tar.gz
 
-tar xzf source-vendored.tar.gz
-rm -rf source-vendored.tar.gz
+# Archive the current Cargo workspace, vendor all crates.io and Git
+# dependencies from the workspace root, and add Cargo's source replacement.
+git-archive-all "$archive"
+tar xzf "$archive"
+rm -f "$archive"
 
-cd source-vendored/src/engine/riti
+cd source-vendored
 cargo vendor vendor
-
-mkdir .cargo && cd .cargo
-
-cat > config.toml << EOF
+mkdir -p .cargo
+cat > .cargo/config.toml <<'EOF'
 [source.crates-io]
 replace-with = "vendored-sources"
 
 [source.vendored-sources]
 directory = "vendor"
 EOF
+cd ..
 
-cd ../../../../../
-
-tar -czf source-vendored.tar.gz source-vendored
-
+tar -czf "$archive" source-vendored
 rm -rf source-vendored

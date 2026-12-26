@@ -24,6 +24,7 @@ impl TestDir {
             process::id(),
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)
         ));
+        let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

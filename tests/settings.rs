@@ -262,7 +262,7 @@ fn riti_config_uses_the_current_riti_api_and_legacy_options() {
     assert!(!config.get_fixed_old_reph());
     assert_eq!(
         config.get_user_phonetic_autocorrect(),
-        Paths::user_data_dir().join("autocorrect.json")
+        Paths::user_data_dir().unwrap().join("autocorrect.json")
     );
 }
 
@@ -387,7 +387,7 @@ fn failed_atomic_save_preserves_the_existing_file() {
 }
 
 #[test]
-fn inline_comments_are_ignored_and_quoted_semicolons_survive() {
+fn inline_and_full_line_comments_are_discarded_but_quoted_semicolons_survive() {
     let _guard = env_lock();
     let dir = TestDir::new("inline-comments");
     let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some(dir.path().to_str().unwrap()))]);
@@ -395,7 +395,7 @@ fn inline_comments_are_ignored_and_quoted_semicolons_survive() {
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(
         &file,
-        "[layout]\nname=Avro Phonetic ; comment\npath=\"/tmp/layout;with,comma=equals.json\" ; another comment\n",
+        "# full-line comment\n[layout]\nname=Avro Phonetic ; comment\npath=\"/tmp/layout;with,comma=equals.json\" ; another comment\n",
     )
     .unwrap();
 
@@ -410,6 +410,15 @@ fn inline_comments_are_ignored_and_quoted_semicolons_survive() {
     let contents = fs::read_to_string(&file).unwrap();
     assert!(!contents.contains("comment"));
     assert!(contents.contains("path=\"/tmp/layout;with,comma=equals.json\""));
+}
+
+#[test]
+fn save_rejects_a_relative_config_home_without_a_home_fallback() {
+    let _guard = env_lock();
+    let _env = EnvRestore::new(&[("XDG_CONFIG_HOME", Some("relative-config")), ("HOME", None)]);
+    let settings = Settings::default();
+
+    assert!(settings.save().is_err());
 }
 
 #[test]

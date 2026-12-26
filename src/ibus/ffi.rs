@@ -38,7 +38,7 @@ use super::{keycode::RELEASE_MASK, IbusError};
 use crate::{
     engine::Engine,
     paths::{quote_command_argument, Paths},
-    settings::{ConfigError, Settings},
+    settings::Settings,
 };
 
 const FALSE: c_int = 0;
@@ -282,8 +282,13 @@ impl<T> SessionStore<T> {
             .any(|session| std::ptr::eq(&**session, ptr))
     }
 
+    #[cfg(test)]
     fn clear(&mut self) {
         self.sessions.clear();
+    }
+
+    fn take(&mut self) -> Vec<Box<T>> {
+        std::mem::take(&mut self.sessions)
     }
 }
 
@@ -299,13 +304,22 @@ struct Runtime {
     next_id: c_uint,
 }
 
+/// An owned copy of the native objects used by one session. Native calls use
+/// this handle after any Rust session-state borrow has ended, so reentrant
+/// callbacks cannot alias a `&mut EngineSession` across an iBus call.
+#[derive(Clone)]
+struct NativeSession {
+    ibus_engine: *mut IBusEngine,
+    table: *mut IBusLookupTable,
+    destroyed: Arc<AtomicBool>,
+}
+
 struct EngineSession {
     id: usize,
     callback_id: usize,
     engine: Engine,
     settings: Settings,
-    ibus_engine: *mut IBusEngine,
-    table: *mut IBusLookupTable,
+    native: NativeSession,
     runtime: *mut Runtime,
     runtime_alive: Arc<AtomicBool>,
     destroyed: bool,
@@ -418,13 +432,17 @@ impl EngineSession {
         let mut engine = Engine::new(config);
         engine.set_candidate_horizontal(settings.candidate_win_horizontal);
         engine.set_enter_closes_preview(settings.enter_key_closes_prev_win);
+        let native = NativeSession {
+            ibus_engine,
+            table,
+            destroyed: Arc::new(AtomicBool::new(false)),
+        };
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             callback_id: 0,
             engine,
             settings,
-            ibus_engine,
-            table,
+            native,
             runtime,
             runtime_alive,
             destroyed: false,
@@ -433,34 +451,14 @@ impl EngineSession {
             _object_path: object_path,
         }
     }
+}
 
-    fn apply_settings(&mut self, settings: Settings) -> Result<(), ConfigError> {
-        let config = settings.to_riti_config()?;
-        self.engine.update_config(config);
-        self.engine
-            .set_candidate_horizontal(settings.candidate_win_horizontal);
-        self.engine
-            .set_enter_closes_preview(settings.enter_key_closes_prev_win);
-        self.settings = settings;
-        self.update_orientation();
-        Ok(())
-    }
-
-    fn refresh_settings(&mut self) {
-        if self.destroyed {
+impl NativeSession {
+    fn update_orientation(&self, horizontal: bool) {
+        if self.destroyed.load(Ordering::SeqCst) || self.table.is_null() {
             return;
         }
-        let settings = Settings::load();
-        if let Err(error) = self.apply_settings(settings) {
-            eprintln!("ibus-openbangla: could not refresh settings: {error}");
-        }
-    }
-
-    fn update_orientation(&self) {
-        if self.destroyed || self.table.is_null() {
-            return;
-        }
-        let orientation = if self.settings.candidate_win_horizontal {
+        let orientation = if horizontal {
             ORIENTATION_HORIZONTAL
         } else {
             ORIENTATION_VERTICAL
@@ -471,7 +469,7 @@ impl EngineSession {
     }
 
     fn hide_candidate_ui(&self) {
-        if self.destroyed {
+        if self.destroyed.load(Ordering::SeqCst) {
             return;
         }
         unsafe {
@@ -486,7 +484,7 @@ impl EngineSession {
     }
 
     fn reset_ui(&self) {
-        if self.destroyed {
+        if self.destroyed.load(Ordering::SeqCst) {
             return;
         }
         self.hide_candidate_ui();
@@ -498,7 +496,7 @@ impl EngineSession {
     }
 
     fn update_preedit(&self, value: &str) -> Result<(), IbusError> {
-        if self.destroyed || self.ibus_engine.is_null() {
+        if self.destroyed.load(Ordering::SeqCst) || self.ibus_engine.is_null() {
             return Ok(());
         }
         let value =
@@ -547,7 +545,10 @@ impl EngineSession {
                 return Err(ffi_error("auxiliary text contains a NUL byte"));
             }
         };
-        if self.destroyed || self.ibus_engine.is_null() || self.table.is_null() {
+        if self.destroyed.load(Ordering::SeqCst)
+            || self.ibus_engine.is_null()
+            || self.table.is_null()
+        {
             return Ok(());
         }
 
@@ -581,39 +582,8 @@ impl EngineSession {
         Ok(())
     }
 
-    fn update_ui(&mut self) -> Result<(), IbusError> {
-        if self.destroyed {
-            return Ok(());
-        }
-        let suggestions = self.engine.suggestions();
-        let auxiliary = self.engine.auxiliary_text();
-        let preedit = self.engine.preedit();
-        let selected = self.engine.selected_index();
-
-        let result = match (auxiliary, preedit) {
-            (Some(auxiliary), Some(preedit)) => self
-                .update_lookup_table(&suggestions, &auxiliary, selected)
-                .and_then(|()| self.update_preedit(&preedit)),
-            (None, Some(preedit)) => {
-                self.hide_candidate_ui();
-                self.update_preedit(&preedit)
-            }
-            _ => {
-                self.reset_ui();
-                Ok(())
-            }
-        };
-        if result.is_err() {
-            // A partial native update must not leave stale Rust suggestions
-            // available for a later candidate click.
-            self.engine.reset();
-            self.reset_ui();
-        }
-        result
-    }
-
     fn commit_text(&self, value: &str) {
-        if self.destroyed {
+        if self.destroyed.load(Ordering::SeqCst) {
             return;
         }
         if !self.ibus_engine.is_null() {
@@ -629,64 +599,34 @@ impl EngineSession {
         self.reset_ui();
     }
 
-    fn handle_key(&mut self, keyval: c_uint, state: c_uint) -> c_int {
-        if self.destroyed {
-            return FALSE;
-        }
-        let is_release = state & RELEASE_MASK != 0;
-        if !is_release && !self.engine.ongoing_input_session() {
-            self.refresh_settings();
-        }
-        let action = self.engine.handle_key(keyval, state);
-        if is_release {
-            return FALSE;
-        }
-
-        if let Some(commit) = action.commit {
-            self.commit_text(&commit);
-        } else if let Err(error) = self.update_ui() {
-            eprintln!("ibus-openbangla: could not update candidate UI: {error}");
-            return if action.handled { TRUE } else { FALSE };
-        }
-        if action.handled {
-            TRUE
-        } else {
-            FALSE
-        }
-    }
-
-    fn focus_out(&mut self) {
-        if self.destroyed {
-            return;
-        }
-        if self.engine.ongoing_input_session() {
-            self.engine.reset();
-            self.reset_ui();
-        }
-    }
-
-    fn candidate_clicked(&mut self, index: c_uint) -> Option<String> {
-        if self.destroyed || self.table.is_null() {
+    fn table_state(&self) -> Option<(usize, usize, usize)> {
+        if self.destroyed.load(Ordering::SeqCst) || self.table.is_null() {
             return None;
         }
-        let (native_count, cursor_pos, page_size) = unsafe {
+        Some(unsafe {
             (
                 ibus_lookup_table_get_number_of_candidates(self.table) as usize,
                 ibus_lookup_table_get_cursor_pos(self.table) as usize,
                 ibus_lookup_table_get_page_size(self.table) as usize,
             )
-        };
-        let suggestions = self.engine.suggestions();
-        if native_count != suggestions.len()
-            || cursor_pos >= native_count
-            || cursor_pos != self.engine.selected_index()
-        {
-            return None;
+        })
+    }
+
+    fn destroy(&self) {
+        unsafe {
+            if !self.ibus_engine.is_null() {
+                ibus_object_destroy(self.ibus_engine as *mut c_void);
+            }
+            if !self.table.is_null() {
+                ibus_object_destroy(self.table as *mut c_void);
+            }
+            if !self.table.is_null() {
+                g_object_unref(self.table as *mut c_void);
+            }
+            if !self.ibus_engine.is_null() {
+                g_object_unref(self.ibus_engine as *mut c_void);
+            }
         }
-        let original = paged_candidate_index(index as usize, cursor_pos, page_size, native_count)?;
-        let commit = self.engine.commit_candidate(original)?;
-        self.commit_text(&commit);
-        Some(commit)
     }
 }
 
@@ -701,27 +641,11 @@ impl Drop for EngineSession {
         let callback_data = callback_user_data(self.callback_id);
         unregister_callback(self.callback_id);
         self.callback_id = 0;
-        if !self.ibus_engine.is_null() {
-            disconnect_session_callbacks(self.ibus_engine, callback_data);
-            unsafe {
-                ibus_object_destroy(self.ibus_engine as *mut c_void);
-            }
+        let native = self.native.clone();
+        if !native.ibus_engine.is_null() {
+            disconnect_session_callbacks(native.ibus_engine, callback_data);
         }
-        if !self.table.is_null() {
-            unsafe {
-                ibus_object_destroy(self.table as *mut c_void);
-            }
-        }
-        unsafe {
-            if !self.table.is_null() {
-                g_object_unref(self.table as *mut c_void);
-                self.table = null_mut();
-            }
-            if !self.ibus_engine.is_null() {
-                g_object_unref(self.ibus_engine as *mut c_void);
-                self.ibus_engine = null_mut();
-            }
-        }
+        native.destroy();
     }
 }
 
@@ -778,6 +702,12 @@ fn ffi_error(message: &str) -> IbusError {
     IbusError::Ffi(message.to_owned())
 }
 
+fn request_name_succeeded(reply: c_uint) -> bool {
+    // ibus_bus_request_name returns a GDBusRequestNameReply, not a boolean.
+    // EXISTS and IN_QUEUE do not give this process ownership of the name.
+    matches!(reply, 1 | 4) // PRIMARY_OWNER | ALREADY_OWNER
+}
+
 fn guard_bool<F>(callback: F) -> c_int
 where
     F: FnOnce() -> c_int,
@@ -800,27 +730,42 @@ where
     }
 }
 
-unsafe fn session_from_ptr<'a>(ptr: *mut c_void) -> Option<&'a mut EngineSession> {
+/// Run a short, pure Rust state operation with scoped raw-pointer access.
+/// The closure must not call native code: native work uses `NativeSession`
+/// after this reference has ended.
+unsafe fn with_session<R>(
+    ptr: *mut EngineSession,
+    callback: impl FnOnce(&mut EngineSession) -> R,
+) -> Option<R> {
     if ptr.is_null() {
         None
     } else {
-        Some(unsafe { &mut *(ptr as *mut EngineSession) })
+        Some(callback(unsafe { &mut *ptr }))
     }
 }
 
-unsafe fn runtime_from_ptr<'a>(ptr: *mut c_void) -> Option<&'a mut Runtime> {
+/// Runtime state access has the same scoped, pure-Rust contract as sessions.
+unsafe fn with_runtime<R>(
+    ptr: *mut Runtime,
+    callback: impl FnOnce(&mut Runtime) -> R,
+) -> Option<R> {
     if ptr.is_null() {
         None
     } else {
-        Some(unsafe { &mut *(ptr as *mut Runtime) })
+        Some(callback(unsafe { &mut *ptr }))
     }
 }
 
-unsafe fn request_from_ptr<'a>(ptr: *mut c_void) -> Option<&'a mut DestroyRequest> {
+/// Destroy requests are owned by GLib. Read their fields in a short immutable
+/// scope and never keep that reference alive across session destruction.
+unsafe fn with_request<R>(
+    ptr: *mut c_void,
+    callback: impl FnOnce(&DestroyRequest) -> R,
+) -> Option<R> {
     if ptr.is_null() {
         None
     } else {
-        Some(unsafe { &mut *(ptr as *mut DestroyRequest) })
+        Some(callback(unsafe { &*(ptr as *const DestroyRequest) }))
     }
 }
 
@@ -893,9 +838,11 @@ impl Drop for Runtime {
         }
 
         // Each session disconnects its own callbacks before releasing its
-        // native references. The factory and bus are released afterwards so
-        // no callback can refer to this Runtime during teardown.
-        self.sessions.clear();
+        // native references. Take the store first so session destruction does
+        // not occur while the store itself is borrowed. The factory and bus
+        // are released afterwards so no callback can refer to this Runtime.
+        let sessions = self.sessions.take();
+        drop(sessions);
         unsafe {
             if !self.factory.is_null() {
                 ibus_object_destroy(self.factory as *mut c_void);
@@ -919,8 +866,8 @@ struct CallbackGuard {
 
 impl CallbackGuard {
     fn new(user_data: *mut c_void) -> Option<Self> {
-        // The lookup uses only the opaque ID. In particular, do not turn
-        // user_data into a session reference before validating its lifetime.
+        // The lookup uses only the opaque ID. State references are scoped to
+        // the validation closure and end before any native call.
         let context = callback_context(user_data)?;
         if context.session == 0 {
             return None;
@@ -930,25 +877,32 @@ impl CallbackGuard {
         }
 
         let runtime_ptr = context.runtime as *mut Runtime;
-        if runtime_ptr.is_null() {
-            return None;
-        }
-        let runtime = unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) }?;
-        if !runtime.alive.load(Ordering::SeqCst) || runtime.id != context.runtime_id {
-            return None;
-        }
-
         let session_ptr = context.session as *mut EngineSession;
-        // contains compares addresses only; it does not dereference a stale
-        // session. A missing session therefore makes the callback a no-op.
-        if !runtime.sessions.contains(session_ptr) {
+        let valid = unsafe {
+            with_runtime(runtime_ptr, |runtime| {
+                if !runtime.alive.load(Ordering::SeqCst) || runtime.id != context.runtime_id {
+                    return false;
+                }
+                // contains compares addresses only; it does not dereference a
+                // stale session. A missing session makes the callback a no-op.
+                if !runtime.sessions.contains(session_ptr) {
+                    return false;
+                }
+                with_session(session_ptr, |session| {
+                    if session.id != context.session_id || session.callback_id != user_data as usize
+                    {
+                        return false;
+                    }
+                    session.callback_depth += 1;
+                    true
+                })
+                .unwrap_or(false)
+            })
+        }
+        .unwrap_or(false);
+        if !valid {
             return None;
         }
-        let session = unsafe { session_from_ptr(session_ptr as *mut c_void) }?;
-        if session.id != context.session_id || session.callback_id != user_data as usize {
-            return None;
-        }
-        session.callback_depth += 1;
         Some(Self {
             context,
             session: session_ptr,
@@ -957,9 +911,6 @@ impl CallbackGuard {
     }
 
     fn new_runtime(user_data: *mut c_void) -> Option<Self> {
-        // Factory callbacks run before a session exists. They use the same
-        // opaque registry and runtime-liveness checks, but have no session to
-        // check for membership yet.
         let context = callback_context(user_data)?;
         if context.session != 0 {
             return None;
@@ -969,11 +920,13 @@ impl CallbackGuard {
         }
 
         let runtime_ptr = context.runtime as *mut Runtime;
-        if runtime_ptr.is_null() {
-            return None;
+        let valid = unsafe {
+            with_runtime(runtime_ptr, |runtime| {
+                runtime.alive.load(Ordering::SeqCst) && runtime.id == context.runtime_id
+            })
         }
-        let runtime = unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) }?;
-        if !runtime.alive.load(Ordering::SeqCst) || runtime.id != context.runtime_id {
+        .unwrap_or(false);
+        if !valid {
             return None;
         }
         Some(Self {
@@ -986,39 +939,216 @@ impl CallbackGuard {
 
 impl Drop for CallbackGuard {
     fn drop(&mut self) {
-        if self.session.is_null() {
+        if self.session.is_null() || !self.context.runtime_alive.load(Ordering::SeqCst) {
             return;
         }
-        if !self.context.runtime_alive.load(Ordering::SeqCst) {
-            return;
+        // Remove the session only after both scoped borrows have ended. The
+        // returned Box is dropped outside the runtime/session state accesses,
+        // so native teardown cannot alias either one.
+        let removed = unsafe {
+            with_runtime(self.runtime, |runtime| {
+                if !runtime.alive.load(Ordering::SeqCst)
+                    || runtime.id != self.context.runtime_id
+                    || !runtime.sessions.contains(self.session)
+                {
+                    return None;
+                }
+                with_session(self.session, |session| {
+                    if session.id != self.context.session_id || session.callback_depth == 0 {
+                        return None;
+                    }
+                    session.callback_depth -= 1;
+                    if session.callback_depth == 0
+                        && session.destroyed
+                        && session.destroy_source == 0
+                    {
+                        runtime.sessions.remove(self.session)
+                    } else {
+                        None
+                    }
+                })
+            })
         }
-        let runtime = match unsafe { runtime_from_ptr(self.runtime as *mut c_void) } {
-            Some(runtime) => runtime,
-            None => return,
-        };
-        if !runtime.alive.load(Ordering::SeqCst) || runtime.id != self.context.runtime_id {
-            return;
+        .flatten();
+        drop(removed);
+    }
+}
+
+fn refresh_settings_at(ptr: *mut EngineSession) {
+    let active = unsafe { with_session(ptr, |session| !session.destroyed) }.unwrap_or(false);
+    if !active {
+        return;
+    }
+    let settings = Settings::load();
+    let horizontal = settings.candidate_win_horizontal;
+    let result = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            let config = match settings.to_riti_config() {
+                Ok(config) => config,
+                Err(error) => {
+                    eprintln!("ibus-openbangla: could not refresh settings: {error}");
+                    return None;
+                }
+            };
+            session.engine.update_config(config);
+            session
+                .engine
+                .set_candidate_horizontal(settings.candidate_win_horizontal);
+            session
+                .engine
+                .set_enter_closes_preview(settings.enter_key_closes_prev_win);
+            session.settings = settings;
+            Some((session.native.clone(), horizontal))
+        })
+    };
+    if let Some(Some((native, horizontal))) = result {
+        native.update_orientation(horizontal);
+    }
+}
+
+fn update_ui_at(ptr: *mut EngineSession) -> Result<(), IbusError> {
+    let state = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            Some((
+                session.native.clone(),
+                session.engine.suggestions(),
+                session.engine.auxiliary_text(),
+                session.engine.preedit(),
+                session.engine.selected_index(),
+            ))
+        })
+    };
+    let Some(Some((native, suggestions, auxiliary, preedit, selected))) = state else {
+        return Ok(());
+    };
+
+    let result = match (auxiliary, preedit) {
+        (Some(auxiliary), Some(preedit)) => native
+            .update_lookup_table(&suggestions, &auxiliary, selected)
+            .and_then(|()| native.update_preedit(&preedit)),
+        (None, Some(preedit)) => {
+            native.hide_candidate_ui();
+            native.update_preedit(&preedit)
         }
-        if !runtime.sessions.contains(self.session) {
-            return;
+        _ => {
+            native.reset_ui();
+            Ok(())
         }
-        let session = match unsafe { session_from_ptr(self.session as *mut c_void) } {
-            Some(session) => session,
-            None => return,
-        };
-        if session.id != self.context.session_id {
-            return;
+    };
+    if result.is_err() {
+        // A partial native update must not leave stale Rust suggestions
+        // available for a later candidate click.
+        unsafe {
+            with_session(ptr, |session| session.engine.reset());
         }
-        if session.callback_depth == 0 {
-            return;
-        }
-        session.callback_depth -= 1;
-        if session.callback_depth == 0 && session.destroyed && session.destroy_source == 0 {
-            // This is the outermost callback exit, never the destroy emission
-            // itself. It also covers failed idle allocation.
-            drop(runtime.sessions.remove(self.session));
+        native.reset_ui();
+    }
+    result
+}
+
+fn handle_key_at(ptr: *mut EngineSession, keyval: c_uint, state: c_uint) -> c_int {
+    let is_release = state & RELEASE_MASK != 0;
+    if !is_release {
+        let ongoing =
+            unsafe { with_session(ptr, |session| session.engine.ongoing_input_session()) }
+                .unwrap_or(true);
+        if !ongoing {
+            refresh_settings_at(ptr);
         }
     }
+    let action = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            Some((
+                session.engine.handle_key(keyval, state),
+                session.native.clone(),
+            ))
+        })
+    }
+    .flatten();
+    let Some((action, native)) = action else {
+        return FALSE;
+    };
+    if is_release {
+        return FALSE;
+    }
+
+    let handled = action.handled;
+    if let Some(commit) = action.commit {
+        native.commit_text(&commit);
+    } else if let Err(error) = update_ui_at(ptr) {
+        eprintln!("ibus-openbangla: could not update candidate UI: {error}");
+        return if handled { TRUE } else { FALSE };
+    }
+    if handled {
+        TRUE
+    } else {
+        FALSE
+    }
+}
+
+fn focus_out_at(ptr: *mut EngineSession) {
+    let state = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            let reset = session.engine.ongoing_input_session();
+            if reset {
+                session.engine.reset();
+            }
+            Some((session.native.clone(), reset))
+        })
+    };
+    if let Some(Some((native, true))) = state {
+        native.reset_ui();
+    }
+}
+
+fn candidate_clicked_at(ptr: *mut EngineSession, index: c_uint) -> Option<String> {
+    let state = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            Some((
+                session.native.clone(),
+                session.engine.suggestions(),
+                session.engine.selected_index(),
+            ))
+        })
+    };
+    let Some(Some((native, suggestions, selected))) = state else {
+        return None;
+    };
+    let (native_count, cursor_pos, page_size) = native.table_state()?;
+    if native_count != suggestions.len() || cursor_pos >= native_count || cursor_pos != selected {
+        return None;
+    }
+    let original = paged_candidate_index(index as usize, cursor_pos, page_size, native_count)?;
+    let commit = unsafe {
+        with_session(ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            session
+                .engine
+                .commit_candidate(original)
+                .map(|commit| (commit, session.native.clone()))
+        })
+    }
+    .flatten()?;
+    let (commit, native) = commit;
+    native.commit_text(&commit);
+    Some(commit)
 }
 
 unsafe extern "C" fn process_key_event_cb(
@@ -1032,13 +1162,7 @@ unsafe extern "C" fn process_key_event_cb(
         Some(guard) => guard,
         None => return FALSE,
     };
-    guard_bool(|| {
-        let session = unsafe { session_from_ptr(callback_guard.session as *mut c_void) };
-        match session {
-            Some(session) => session.handle_key(keyval, state),
-            None => FALSE,
-        }
-    })
+    guard_bool(|| handle_key_at(callback_guard.session, keyval, state))
 }
 
 unsafe extern "C" fn enable_cb(_engine: *mut IBusEngine, user_data: *mut c_void) {
@@ -1046,11 +1170,7 @@ unsafe extern "C" fn enable_cb(_engine: *mut IBusEngine, user_data: *mut c_void)
         Some(guard) => guard,
         None => return,
     };
-    guard_void(|| {
-        if let Some(session) = unsafe { session_from_ptr(callback_guard.session as *mut c_void) } {
-            session.refresh_settings();
-        }
-    });
+    guard_void(|| refresh_settings_at(callback_guard.session));
 }
 
 unsafe extern "C" fn disable_cb(_engine: *mut IBusEngine, _user_data: *mut c_void) {
@@ -1062,11 +1182,7 @@ unsafe extern "C" fn focus_out_cb(_engine: *mut IBusEngine, user_data: *mut c_vo
         Some(guard) => guard,
         None => return,
     };
-    guard_void(|| {
-        if let Some(session) = unsafe { session_from_ptr(callback_guard.session as *mut c_void) } {
-            session.focus_out();
-        }
-    });
+    guard_void(|| focus_out_at(callback_guard.session));
 }
 
 unsafe extern "C" fn candidate_clicked_cb(
@@ -1081,24 +1197,31 @@ unsafe extern "C" fn candidate_clicked_cb(
         None => return,
     };
     guard_void(|| {
-        if let Some(session) = unsafe { session_from_ptr(callback_guard.session as *mut c_void) } {
-            let _ = session.candidate_clicked(index);
-        }
+        let _ = candidate_clicked_at(callback_guard.session, index);
     });
 }
 
-fn schedule_session_destroy(session: &mut EngineSession, session_ptr: *mut EngineSession) {
-    if session.destroyed {
+fn schedule_session_destroy_at(session_ptr: *mut EngineSession) {
+    let state = unsafe {
+        with_session(session_ptr, |session| {
+            if session.destroyed {
+                return None;
+            }
+            session.destroyed = true;
+            session.native.destroyed.store(true, Ordering::SeqCst);
+            Some((session.runtime, session.runtime_alive.clone()))
+        })
+    };
+    let Some(Some((runtime, runtime_alive))) = state else {
         return;
-    }
-    session.destroyed = true;
+    };
 
     // Do not free the Rust session inside the destroy emission. A key or UI
     // callback may still be on the stack; the idle callback runs after that
     // stack has unwound and removes the session instead.
     let request = Box::new(DestroyRequest {
-        runtime: session.runtime,
-        runtime_alive: session.runtime_alive.clone(),
+        runtime,
+        runtime_alive,
         session: session_ptr,
     });
     let request_ptr = Box::into_raw(request);
@@ -1117,7 +1240,9 @@ fn schedule_session_destroy(session: &mut EngineSession, session_ptr: *mut Engin
         // CallbackGuard removes the session at the outermost callback exit.
         // Removing it here would violate the destroy deferral rule.
     } else {
-        session.destroy_source = source;
+        unsafe {
+            with_session(session_ptr, |session| session.destroy_source = source);
+        }
     }
 }
 
@@ -1127,41 +1252,46 @@ unsafe extern "C" fn engine_destroy_cb(_engine: *mut IBusEngine, user_data: *mut
         None => return,
     };
     let session_ptr = callback_guard.session;
-    guard_void(|| {
-        let session = match unsafe { session_from_ptr(session_ptr as *mut c_void) } {
-            Some(session) => session,
-            None => return,
-        };
-        schedule_session_destroy(session, session_ptr);
-    });
+    guard_void(|| schedule_session_destroy_at(session_ptr));
 }
 
 unsafe extern "C" fn session_destroy_idle_cb(user_data: *mut c_void) -> c_int {
     guard_bool(|| {
-        let request = match unsafe { request_from_ptr(user_data) } {
-            Some(request) => request,
-            None => return FALSE,
+        let request = unsafe {
+            with_request(user_data, |request| {
+                (
+                    request.runtime_alive.clone(),
+                    request.runtime,
+                    request.session as *mut EngineSession,
+                )
+            })
         };
-        if !request.runtime_alive.load(Ordering::SeqCst) {
+        let Some((runtime_alive, runtime_ptr, session_ptr)) = request else {
+            return FALSE;
+        };
+        if !runtime_alive.load(Ordering::SeqCst) {
             return FALSE;
         }
-        let runtime_ptr = request.runtime;
-        let session_ptr = request.session;
-        let runtime = match unsafe { runtime_from_ptr(runtime_ptr as *mut c_void) } {
-            Some(runtime) => runtime,
-            None => return FALSE,
-        };
         // The request is owned by GLib, but the session may already have been
         // removed during teardown. Check the store before dereferencing it.
-        if !runtime.sessions.contains(session_ptr) {
-            return FALSE;
+        let removed = unsafe {
+            with_runtime(runtime_ptr, |runtime| {
+                if !runtime.alive.load(Ordering::SeqCst) || !runtime.sessions.contains(session_ptr)
+                {
+                    return None;
+                }
+                with_session(session_ptr, |session| {
+                    if !session.destroyed {
+                        return None;
+                    }
+                    session.destroy_source = 0;
+                    runtime.sessions.remove(session_ptr)
+                })
+            })
         }
-        let session = match unsafe { session_from_ptr(session_ptr as *mut c_void) } {
-            Some(session) if session.destroyed => session,
-            _ => return FALSE,
-        };
-        session.destroy_source = 0;
-        drop(runtime.sessions.remove(session_ptr));
+        .flatten();
+        // Native session destruction happens after all scoped references end.
+        drop(removed);
         FALSE
     })
 }
@@ -1185,21 +1315,36 @@ unsafe extern "C" fn create_engine_cb(
             Some(guard) => guard,
             None => return null_mut(),
         };
-        let runtime = match unsafe { runtime_from_ptr(callback_guard.runtime as *mut c_void) } {
-            Some(runtime) => runtime,
-            None => return null_mut(),
+        let runtime_ptr = callback_guard.runtime;
+        let state = unsafe {
+            with_runtime(runtime_ptr, |runtime| {
+                if !runtime.alive.load(Ordering::SeqCst) {
+                    return None;
+                }
+                runtime.next_id = runtime.next_id.wrapping_add(1);
+                let object_path =
+                    match CString::new(format!("/org/freedesktop/IBus/Engine/{}", runtime.next_id))
+                    {
+                        Ok(path) => path,
+                        Err(_) => return None,
+                    };
+                Some((
+                    runtime.bus,
+                    runtime.config.clone(),
+                    runtime.settings.clone(),
+                    runtime.alive.clone(),
+                    object_path,
+                ))
+            })
         };
-        let connection = unsafe { ibus_bus_get_connection(runtime.bus) };
+        let Some(Some((bus, config, settings, runtime_alive, object_path))) = state else {
+            return null_mut();
+        };
+        // No runtime reference is alive during any of these native calls.
+        let connection = unsafe { ibus_bus_get_connection(bus) };
         if connection.is_null() {
             return null_mut();
         }
-
-        runtime.next_id = runtime.next_id.wrapping_add(1);
-        let object_path =
-            match CString::new(format!("/org/freedesktop/IBus/Engine/{}", runtime.next_id)) {
-                Ok(path) => path,
-                Err(_) => return null_mut(),
-            };
         let ibus_engine = unsafe { ibus_engine_new(engine_name, object_path.as_ptr(), connection) };
         if ibus_engine.is_null() {
             return null_mut();
@@ -1226,20 +1371,44 @@ unsafe extern "C" fn create_engine_cb(
         let table = sunk_table as *mut IBusLookupTable;
         native.table = table;
 
-        let runtime_ptr = runtime as *mut Runtime;
-        let session = Box::new(EngineSession::new(
-            runtime.config.clone(),
-            runtime.settings.clone(),
+        let mut session = Some(Box::new(EngineSession::new(
+            config,
+            settings,
             ibus_engine,
             table,
             object_path,
             runtime_ptr,
-            runtime.alive.clone(),
-        ));
+            runtime_alive,
+        )));
         native.disarm();
-        session.update_orientation();
-        let session_ptr = runtime.sessions.insert(session);
-        let callback_id = attach_callback(runtime, session_ptr);
+        let inserted = unsafe {
+            with_runtime(runtime_ptr, |runtime| {
+                if !runtime.alive.load(Ordering::SeqCst) {
+                    return None;
+                }
+                let session_ptr = runtime
+                    .sessions
+                    .insert(session.take().expect("session missing"));
+                let callback_id = attach_callback(runtime, session_ptr);
+                Some((session_ptr, callback_id))
+            })
+        };
+        let Some(Some((session_ptr, callback_id))) = inserted else {
+            // If teardown won the race, drop the session after the runtime
+            // state scope has ended.
+            drop(session);
+            return null_mut();
+        };
+        let horizontal = unsafe {
+            with_session(session_ptr, |session| {
+                session.settings.candidate_win_horizontal
+            })
+        }
+        .unwrap_or(true);
+        let native_handle = unsafe { with_session(session_ptr, |session| session.native.clone()) };
+        if let Some(native_handle) = native_handle {
+            native_handle.update_orientation(horizontal);
+        }
         let session_data = callback_user_data(callback_id);
 
         connect_signal(
@@ -1439,7 +1608,7 @@ pub(crate) fn run(config: Config, settings: Settings, ibus_mode: bool) -> Result
 
     if ibus_mode {
         let name = CString::new("org.freedesktop.IBus.OpenBangla").unwrap();
-        if unsafe { ibus_bus_request_name(bus, name.as_ptr(), 0) } == 0 {
+        if !request_name_succeeded(unsafe { ibus_bus_request_name(bus, name.as_ptr(), 0) }) {
             return Err(ffi_error("could not request the OpenBangla iBus name"));
         }
         keepalive.push(name);
@@ -1458,12 +1627,19 @@ mod tests {
     use super::*;
     use riti::suggestion::{Rank, Suggestion};
     use std::{
+        env,
+        ffi::{CStr, OsString},
         process::Command,
         sync::{
             atomic::{AtomicBool, AtomicUsize, Ordering},
             Arc, Mutex, MutexGuard,
         },
     };
+
+    #[link(name = "ibus-1.0")]
+    extern "C" {
+        fn ibus_bus_is_connected(bus: *mut IBusBus) -> c_int;
+    }
 
     #[link(name = "gio-2.0")]
     extern "C" {
@@ -1502,6 +1678,34 @@ mod tests {
     static BUS_LOCK: Mutex<()> = Mutex::new(());
     static IBUS_INIT: std::sync::Once = std::sync::Once::new();
 
+    struct EnvVarGuard(&'static str, Option<OsString>);
+
+    impl EnvVarGuard {
+        fn set(name: &'static str, value: &CStr) -> Self {
+            let previous = env::var_os(name);
+            env::set_var(name, value.to_string_lossy().as_ref());
+            Self(name, previous)
+        }
+    }
+
+    impl Drop for EnvVarGuard {
+        fn drop(&mut self) {
+            match self.1.take() {
+                Some(value) => env::set_var(self.0, value),
+                None => env::remove_var(self.0),
+            }
+        }
+    }
+
+    struct IbusDaemonGuard(std::process::Child);
+
+    impl Drop for IbusDaemonGuard {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
     fn init_ibus_for_test() {
         IBUS_INIT.call_once(|| unsafe {
             ibus_init();
@@ -1515,6 +1719,7 @@ mod tests {
     struct PrivateBus {
         dbus: *mut c_void,
         connection: *mut c_void,
+        _address_guard: EnvVarGuard,
     }
 
     impl PrivateBus {
@@ -1530,7 +1735,6 @@ mod tests {
                     return None;
                 }
             }
-            init_ibus_for_test();
             unsafe {
                 let dbus = g_test_dbus_new(0);
                 if dbus.is_null() {
@@ -1545,6 +1749,9 @@ mod tests {
                     g_object_unref(dbus);
                     return None;
                 }
+                let address_guard =
+                    EnvVarGuard::set("DBUS_SESSION_BUS_ADDRESS", CStr::from_ptr(address));
+                init_ibus_for_test();
                 let mut error = null_mut();
                 let connection = g_dbus_connection_new_for_address_sync(
                     address,
@@ -1570,7 +1777,11 @@ mod tests {
                     g_object_unref(dbus);
                     return None;
                 }
-                Some(Self { dbus, connection })
+                Some(Self {
+                    dbus,
+                    connection,
+                    _address_guard: address_guard,
+                })
             }
         }
     }
@@ -1725,14 +1936,14 @@ mod tests {
         unsafe {
             let mut session = adapter_session(40, 40, 20);
             assert_eq!(
-                session.candidate_clicked(0).as_deref(),
+                candidate_clicked_at(&mut session as *mut EngineSession, 0).as_deref(),
                 Some("candidate-20")
             );
         }
         unsafe {
             let mut session = adapter_session(40, 40, 20);
             assert_eq!(
-                session.candidate_clicked(9).as_deref(),
+                candidate_clicked_at(&mut session as *mut EngineSession, 9).as_deref(),
                 Some("candidate-29")
             );
         }
@@ -1742,18 +1953,27 @@ mod tests {
     fn adapter_paged_clicks_reject_invalid_indices() {
         unsafe {
             let mut session = adapter_session(40, 40, 20);
-            assert_eq!(session.candidate_clicked(10), None);
+            assert_eq!(
+                candidate_clicked_at(&mut session as *mut EngineSession, 10),
+                None
+            );
             assert_eq!(session.engine.suggestions().len(), 40);
         }
         unsafe {
             let mut session = adapter_session(40, 20, 20);
-            assert_eq!(session.candidate_clicked(9), None);
+            assert_eq!(
+                candidate_clicked_at(&mut session as *mut EngineSession, 9),
+                None
+            );
             assert_eq!(session.engine.suggestions().len(), 20);
         }
         unsafe {
             let mut session = adapter_session(40, 40, 20);
-            ibus_lookup_table_set_cursor_pos(session.table, 21);
-            assert_eq!(session.candidate_clicked(0), None);
+            ibus_lookup_table_set_cursor_pos(session.native.table, 21);
+            assert_eq!(
+                candidate_clicked_at(&mut session as *mut EngineSession, 0),
+                None
+            );
             assert_eq!(session.engine.suggestions().len(), 40);
         }
     }
@@ -1762,8 +1982,11 @@ mod tests {
     fn adapter_click_rejects_an_empty_native_table() {
         unsafe {
             let mut session = adapter_session(1, 2, 0);
-            ibus_lookup_table_clear(session.table);
-            assert_eq!(session.candidate_clicked(0), None);
+            ibus_lookup_table_clear(session.native.table);
+            assert_eq!(
+                candidate_clicked_at(&mut session as *mut EngineSession, 0),
+                None
+            );
         }
     }
 
@@ -1781,12 +2004,22 @@ mod tests {
                 Suggestion::new("aux".to_owned(), "typed".to_owned(), &ranks, 0, false);
             session.engine.set_suggestion_for_test(suggestion);
 
-            let result = session.handle_key(crate::ibus::keycode::KEY_ALT_R, 0);
+            let result = handle_key_at(
+                &mut session as *mut EngineSession,
+                crate::ibus::keycode::KEY_ALT_R,
+                0,
+            );
             assert_eq!(result, TRUE);
             assert!(session.engine.suggestions().is_empty());
             assert!(!session.engine.ongoing_input_session());
-            assert_eq!(ibus_lookup_table_get_number_of_candidates(session.table), 0);
-            assert_eq!(session.candidate_clicked(0), None);
+            assert_eq!(
+                ibus_lookup_table_get_number_of_candidates(session.native.table),
+                0
+            );
+            assert_eq!(
+                candidate_clicked_at(&mut session as *mut EngineSession, 0),
+                None
+            );
         }
     }
 
@@ -1795,8 +2028,14 @@ mod tests {
         unsafe {
             let session = adapter_session(1, 1, 0);
             let suggestions = vec!["ok".to_owned(), "bad\0candidate".to_owned()];
-            assert!(session.update_lookup_table(&suggestions, "aux", 0).is_err());
-            assert_eq!(ibus_lookup_table_get_number_of_candidates(session.table), 0);
+            assert!(session
+                .native
+                .update_lookup_table(&suggestions, "aux", 0)
+                .is_err());
+            assert_eq!(
+                ibus_lookup_table_get_number_of_candidates(session.native.table),
+                0
+            );
         }
     }
 
@@ -1881,6 +2120,28 @@ mod tests {
     }
 
     #[test]
+    fn reentrant_destroy_uses_owned_native_handle_after_state_scope() {
+        let mut runtime = empty_runtime();
+        let session_ptr = insert_test_session(&mut runtime);
+        let callback_data = callback_user_data(unsafe { (*session_ptr).callback_id });
+        let _failure = FailIdleAllocation::new();
+        let outer_guard = CallbackGuard::new(callback_data).unwrap();
+        let native =
+            unsafe { with_session(session_ptr, |session| session.native.clone()) }.unwrap();
+
+        // This is a reentrant destroy while the outer callback is active. The
+        // native handle remains usable without holding a session reference.
+        unsafe {
+            engine_destroy_cb(null_mut(), callback_data);
+        }
+        native.reset_ui();
+        assert!(runtime.sessions.contains(session_ptr));
+
+        drop(outer_guard);
+        assert_eq!(runtime.sessions.len(), 0);
+    }
+
+    #[test]
     fn failed_idle_allocation_cleans_at_destroy_callback_exit() {
         let mut runtime = empty_runtime();
         let session_ptr = insert_test_session(&mut runtime);
@@ -1901,9 +2162,7 @@ mod tests {
         let _failure = FailIdleAllocation::new();
         let alive_before = Arc::strong_count(&runtime.alive);
 
-        unsafe {
-            schedule_session_destroy(&mut *session_ptr, session_ptr);
-        }
+        schedule_session_destroy_at(session_ptr);
 
         assert_eq!(unsafe { (*session_ptr).callback_depth }, 0);
         assert!(runtime.sessions.contains(session_ptr));
@@ -1957,6 +2216,66 @@ mod tests {
         assert!(callback_context(callback_data).is_none());
         let engine = unsafe { create_engine_cb(null_mut(), engine_name.as_ptr(), callback_data) };
         assert!(engine.is_null());
+    }
+
+    #[test]
+    fn request_name_accepts_only_primary_or_already_owner_replies() {
+        assert!(!request_name_succeeded(0));
+        assert!(request_name_succeeded(1));
+        assert!(!request_name_succeeded(2));
+        assert!(!request_name_succeeded(3));
+        assert!(request_name_succeeded(4));
+        assert!(!request_name_succeeded(5));
+    }
+
+    #[test]
+    fn request_name_accepts_an_already_owned_name() {
+        let _guard = bus_lock();
+        let _bus =
+            PrivateBus::new().expect("private D-Bus setup unavailable for name request test");
+        let address = unsafe { CStr::from_ptr(g_test_dbus_get_bus_address(_bus.dbus)) }.to_owned();
+        let daemon = Command::new("ibus-daemon")
+            .args([
+                "--single",
+                "--panel=disable",
+                "--emoji-extension=disable",
+                "--config=disable",
+                "--replace",
+            ])
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                address.to_string_lossy().as_ref(),
+            )
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("could not start private ibus-daemon");
+        let _daemon_guard = IbusDaemonGuard(daemon);
+        let name = CString::new(format!(
+            "org.freedesktop.IBus.OpenBangla.Test.test{}",
+            std::process::id()
+        ))
+        .unwrap();
+
+        unsafe {
+            let ibus_bus = ibus_bus_new();
+            assert!(!ibus_bus.is_null());
+            for _ in 0..100 {
+                if ibus_bus_is_connected(ibus_bus) != FALSE {
+                    break;
+                }
+                g_main_context_iteration(null_mut(), FALSE);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert_ne!(ibus_bus_is_connected(ibus_bus), FALSE);
+            let first = ibus_bus_request_name(ibus_bus, name.as_ptr(), 0);
+            assert_eq!(first, 1, "first request was not PRIMARY_OWNER");
+            let second = ibus_bus_request_name(ibus_bus, name.as_ptr(), 0);
+            assert_eq!(second, 4, "second request was not ALREADY_OWNER");
+            assert!(request_name_succeeded(second));
+            ibus_object_destroy(ibus_bus as *mut c_void);
+            g_object_unref(ibus_bus as *mut c_void);
+        }
     }
 
     #[test]

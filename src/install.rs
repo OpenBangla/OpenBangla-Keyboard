@@ -1,6 +1,6 @@
 use std::{
     env, fmt, fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::paths::quote_command_argument;
@@ -17,6 +17,7 @@ pub struct InstallOptions {
 pub enum InstallError {
     Io(io::Error),
     InvalidPrefix(PathBuf),
+    InvalidDestination(PathBuf),
     MissingExecutable(PathBuf),
 }
 
@@ -26,8 +27,13 @@ impl fmt::Display for InstallError {
             Self::Io(error) => write!(formatter, "could not install data: {error}"),
             Self::InvalidPrefix(prefix) => write!(
                 formatter,
-                "installation prefix is not valid UTF-8, contains unsupported desktop metadata characters, or contains template placeholders: {}",
+                "installation prefix must be absolute and normalized, contain valid UTF-8 and desktop metadata characters, and contain no template placeholders: {}",
                 prefix.display()
+            ),
+            Self::InvalidDestination(path) => write!(
+                formatter,
+                "installation destination escapes the staging directory or contains unsupported path components: {}",
+                path.display()
             ),
             Self::MissingExecutable(path) => write!(
                 formatter,
@@ -42,7 +48,9 @@ impl std::error::Error for InstallError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Io(error) => Some(error),
-            Self::InvalidPrefix(_) | Self::MissingExecutable(_) => None,
+            Self::InvalidPrefix(_) | Self::InvalidDestination(_) | Self::MissingExecutable(_) => {
+                None
+            }
         }
     }
 }
@@ -208,6 +216,7 @@ pub fn install_with_executable_dir(
 }
 
 fn metadata_data_dir(options: &InstallOptions) -> Result<String, InstallError> {
+    validate_prefix(&options.prefix)?;
     let data_dir_path = options.prefix.join("share/openbangla-keyboard");
     let data_dir = data_dir_path
         .to_str()
@@ -276,13 +285,77 @@ fn is_desktop_reserved(c: char) -> bool {
         )
 }
 
-fn destination_path(options: &InstallOptions, relative: impl AsRef<Path>) -> PathBuf {
-    let prefix = options.prefix.strip_prefix("/").unwrap_or(&options.prefix);
+fn has_only_normal_raw_segments(path: &Path) -> bool {
+    path.to_str().is_some_and(|text| {
+        text.split(std::path::MAIN_SEPARATOR)
+            .all(|segment| segment != "." && segment != "..")
+    })
+}
+
+fn validate_prefix(prefix: &Path) -> Result<(), InstallError> {
+    let valid = prefix.is_absolute()
+        && has_only_normal_raw_segments(prefix)
+        && prefix
+            .components()
+            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)));
+    if valid {
+        Ok(())
+    } else {
+        Err(InstallError::InvalidPrefix(prefix.to_path_buf()))
+    }
+}
+
+fn validate_destination_path(path: &Path) -> Result<(), InstallError> {
+    let valid = path.is_absolute()
+        && has_only_normal_raw_segments(path)
+        && path
+            .components()
+            .all(|component| matches!(component, Component::RootDir | Component::Normal(_)));
+    if valid {
+        Ok(())
+    } else {
+        Err(InstallError::InvalidDestination(path.to_path_buf()))
+    }
+}
+
+fn destination_path(
+    options: &InstallOptions,
+    relative: impl AsRef<Path>,
+) -> Result<PathBuf, InstallError> {
+    validate_prefix(&options.prefix)?;
+    let relative = relative.as_ref();
+    if relative.is_absolute()
+        || !has_only_normal_raw_segments(relative)
+        || relative
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err(InstallError::InvalidDestination(relative.to_path_buf()));
+    }
+
     let root = match options.destdir.as_ref() {
-        Some(destdir) => destdir.join(prefix),
+        Some(destdir) => {
+            validate_destination_path(destdir)?;
+            let prefix = options.prefix.strip_prefix("/").unwrap_or(&options.prefix);
+            destdir.join(prefix)
+        }
         None => options.prefix.clone(),
     };
-    root.join(relative)
+    let destination = root.join(relative);
+    let inside_root = destination.starts_with(&root);
+    let inside_destdir = match options.destdir.as_ref() {
+        Some(destdir) => destination.starts_with(destdir),
+        None => destination.starts_with(&options.prefix),
+    };
+    if !inside_root
+        || !inside_destdir
+        || destination
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+    {
+        return Err(InstallError::InvalidDestination(destination));
+    }
+    Ok(destination)
 }
 
 fn write_file(
@@ -290,7 +363,7 @@ fn write_file(
     relative: impl AsRef<Path>,
     contents: &[u8],
 ) -> Result<(), InstallError> {
-    let destination = destination_path(options, relative);
+    let destination = destination_path(options, relative)?;
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -304,7 +377,7 @@ fn copy_executable(
     name: &str,
 ) -> Result<(), InstallError> {
     let source = executable_dir.join(name);
-    let destination = destination_path(options, Path::new("share/openbangla-keyboard").join(name));
+    let destination = destination_path(options, Path::new("share/openbangla-keyboard").join(name))?;
     if source == destination {
         return Ok(());
     }

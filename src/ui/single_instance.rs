@@ -16,7 +16,6 @@ use std::{
     io,
     os::linux::net::SocketAddrExt,
     os::unix::net::{SocketAddr, UnixListener, UnixStream},
-    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -30,7 +29,19 @@ use gtk::{MessageDialog, Window};
 
 use super::UiError;
 
+extern "C" {
+    fn geteuid() -> u32;
+}
+
 pub const SINGLE_INSTANCE_NAME: &str = "com.openbangla.keyboard";
+
+/// Include the effective UID in the abstract socket name while retaining the
+/// public base name. Abstract sockets have no filesystem permissions, so a
+/// shared name would otherwise let one user block another user's instance.
+#[doc(hidden)]
+pub fn user_abstract_name(name: &str, uid: u32) -> String {
+    format!("{name}.{uid}")
+}
 
 pub enum Acquisition {
     Acquired(SingleInstance),
@@ -115,17 +126,14 @@ fn acquire_address(address: SocketAddr) -> io::Result<Acquisition> {
     ))
 }
 
-/// Acquire the legacy instance name in Linux's abstract socket namespace.
+/// Acquire the per-user legacy instance name in Linux's abstract socket
+/// namespace.
 pub fn acquire(name: &str) -> io::Result<Acquisition> {
     validate_name(name)?;
-    acquire_address(abstract_address(name)?)
-}
-
-/// Compatibility hook for isolated tests. Abstract sockets do not use a
-/// filesystem directory, so the directory argument is intentionally ignored.
-#[doc(hidden)]
-pub fn acquire_at(name: &str, _directory: &Path) -> io::Result<Acquisition> {
-    acquire(name)
+    // SAFETY: geteuid has no arguments, no memory safety requirements, and
+    // cannot fail. The resulting UID is used only to namespace the socket.
+    let uid = unsafe { geteuid() };
+    acquire_address(abstract_address(&user_abstract_name(name, uid))?)
 }
 
 /// Show the same informational behavior as the original second-instance path.

@@ -249,6 +249,7 @@ impl Settings {
     }
 
     /// Save all legacy keys in QSettings' native INI-style format.
+    /// Comments and formatting are regenerated rather than preserved.
     pub fn save(&self) -> Result<(), SettingsError> {
         let layout_path = self
             .layout_path
@@ -321,7 +322,7 @@ impl Settings {
         );
 
         let output = write_entries(&entries);
-        let file = settings_file();
+        let file = settings_file()?;
         if let Some(parent) = file.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -364,7 +365,7 @@ impl Settings {
             }
         }
 
-        let user_dir = Paths::user_data_dir();
+        let user_dir = Paths::user_data_dir()?;
         let user = user_dir
             .to_str()
             .ok_or_else(|| ConfigError::NonUtf8Path(user_dir.clone()))?;
@@ -391,22 +392,34 @@ struct ParsedSettings {
     unknown_entries: BTreeMap<String, String>,
 }
 
-fn settings_file() -> PathBuf {
+fn settings_file() -> io::Result<PathBuf> {
     let config_home = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
         .or_else(|| {
             env::var_os("HOME")
                 .filter(|value| !value.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
+                .map(PathBuf::from)
+                .filter(|home| home.is_absolute())
+                .map(|home| home.join(".config"))
         })
-        .unwrap_or_else(|| PathBuf::from(".config"));
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "no absolute XDG_CONFIG_HOME or HOME directory is available",
+            )
+        })?;
 
-    config_home.join("OpenBangla").join("Keyboard.conf")
+    Ok(config_home.join("OpenBangla").join("Keyboard.conf"))
 }
 
 fn read_qsettings_values() -> ParsedSettings {
-    let bytes = match fs::read(settings_file()) {
+    let file = match settings_file() {
+        Ok(file) => file,
+        Err(_) => return ParsedSettings::default(),
+    };
+    let bytes = match fs::read(file) {
         Ok(bytes) => bytes,
         Err(_) => return ParsedSettings::default(),
     };

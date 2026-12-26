@@ -61,7 +61,7 @@ pub fn show(parent: &Window) -> Result<Option<PathBuf>, UiError> {
         ));
     }
 
-    let output = import_avro_layout(&input, &Paths::user_data_dir())?;
+    let output = import_avro_layout(&input, &Paths::user_data_dir()?)?;
     let message = gtk::MessageDialog::new(
         Some(parent),
         gtk::DialogFlags::MODAL,

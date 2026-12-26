@@ -245,3 +245,42 @@ fn installer_rejects_prefixes_that_cannot_be_desktop_executables() {
     assert!(matches!(error, InstallError::InvalidPrefix(_)));
     assert!(!destdir.exists());
 }
+
+#[test]
+fn installer_rejects_relative_and_parent_prefixes() {
+    for (label, prefix) in [
+        ("relative", "opt/openbangla"),
+        ("parent", "/opt/../escape"),
+        ("dot", "/opt/./escape"),
+    ] {
+        let dir = TestDir::new(label);
+        let destdir = dir.path().join("dest");
+        let executable_dir = dir.path().join("cargo-bin");
+        make_fake_executables(&executable_dir);
+        let options = InstallOptions {
+            prefix: PathBuf::from(prefix),
+            destdir: Some(destdir.clone()),
+        };
+
+        let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+
+        assert!(matches!(error, InstallError::InvalidPrefix(_)), "{prefix}");
+        assert!(!destdir.exists(), "{prefix}");
+    }
+}
+
+#[test]
+fn installer_rejects_destdir_parent_components() {
+    let dir = TestDir::new("destdir-parent");
+    let executable_dir = dir.path().join("cargo-bin");
+    make_fake_executables(&executable_dir);
+    let options = InstallOptions {
+        prefix: PathBuf::from("/usr"),
+        destdir: Some(dir.path().join("dest/../escape")),
+    };
+
+    let error = install_with_executable_dir(&options, &executable_dir).unwrap_err();
+
+    assert!(matches!(error, InstallError::InvalidDestination(_)));
+    assert!(!dir.path().join("escape").exists());
+}

@@ -1,12 +1,17 @@
 use std::{
+    collections::HashMap,
     fmt, fs, io,
+    io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
-    conversion::{atomic_write, convert_layout_format, ConversionError},
+    conversion::{convert_layout_format, ConversionError},
     settings::Settings,
 };
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -56,12 +61,18 @@ impl From<ConversionError> for MigrationError {
     }
 }
 
+struct MigrationFile {
+    destination: PathBuf,
+    written: bool,
+    source_contents: Vec<u8>,
+}
+
 /// Migrate data from `home/.OpenBangla-Keyboard` into the XDG user directory.
 ///
-/// Known files are copied or converted even when unrelated entries exist. The
-/// source tree is never modified or removed. The completion flag is changed in
-/// memory only after a final scan finds no unhandled entries; the caller can
-/// persist it with `Settings::save` as part of application startup.
+/// Known files are copied or converted only when the destination does not
+/// contain different user data. An identical destination is accepted as an
+/// already-completed migration. Conflicts remain in the legacy tree and keep
+/// the completion flag true. The source tree is never modified or removed.
 pub fn migrate_legacy(
     home: &Path,
     user: &Path,
@@ -85,31 +96,43 @@ pub fn migrate_legacy(
         Err(error) => return Err(MigrationError::Io(error)),
     }
 
-    // Copy and convert every known regular file. Unrelated entries are left
-    // for the final scan and never block valid migration work.
+    // Keep the exact source bytes which were accounted for. The final scan
+    // compares them again so a late edit or a newly created known-looking file
+    // cannot be mistaken for a completed migration.
+    let mut handled: HashMap<PathBuf, Vec<u8>> = HashMap::new();
     for file_name in ["phonetic-candidate-selection.json", "autocorrect.json"] {
         let source = legacy.join(file_name);
         let destination = user.join(file_name);
-        if copy_if_present(&source, &destination)? {
-            report.copied_files.push(destination);
+        if let Some(file) = copy_if_present(&source, &destination)? {
+            handled.insert(source, file.source_contents.clone());
+            if file.written {
+                report.copied_files.push(file.destination);
+            }
         }
     }
 
     let layouts_directory = legacy.join("Layouts");
     for source in json_files(&layouts_directory)? {
-        let destination = convert_layout_format(&source, &user.join("layouts"))?;
-        report.converted_layouts.push(destination);
+        if let Some(file) = convert_for_migration(&source, &user.join("layouts"))? {
+            handled.insert(source, file.source_contents.clone());
+            if file.written {
+                report.converted_layouts.push(file.destination);
+            }
+        }
     }
 
     // Revalidate after all migration work. There is deliberately no recursive
-    // deletion: entries created during migration are preserved as well.
-    let unhandled = unhandled_entries(&legacy)?;
+    // deletion: entries created or changed during migration are preserved.
+    let unhandled = unhandled_entries(&legacy, &handled)?;
     settings.previous_user_data_remains = !unhandled.is_empty();
     report.legacy_dir_removed = false;
     Ok(report)
 }
 
-fn unhandled_entries(legacy: &Path) -> io::Result<Vec<PathBuf>> {
+fn unhandled_entries(
+    legacy: &Path,
+    handled: &HashMap<PathBuf, Vec<u8>>,
+) -> io::Result<Vec<PathBuf>> {
     let mut unhandled = Vec::new();
     for entry in fs::read_dir(legacy)? {
         let entry = entry?;
@@ -117,14 +140,14 @@ fn unhandled_entries(legacy: &Path) -> io::Result<Vec<PathBuf>> {
         let file_type = entry.file_type()?;
         match entry.file_name().to_str() {
             Some("phonetic-candidate-selection.json") | Some("autocorrect.json")
-                if file_type.is_file() => {}
+                if file_type.is_file() && is_accounted(&path, handled) => {}
             Some("Layouts") if file_type.is_dir() => {
                 for layout_entry in fs::read_dir(&path)? {
                     let layout_entry = layout_entry?;
                     let layout_path = layout_entry.path();
                     let is_direct_json = layout_entry.file_type()?.is_file()
                         && layout_path.extension().and_then(|value| value.to_str()) == Some("json");
-                    if !is_direct_json {
+                    if !is_direct_json || !is_accounted(&layout_path, handled) {
                         unhandled.push(layout_path);
                     }
                 }
@@ -136,22 +159,188 @@ fn unhandled_entries(legacy: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(unhandled)
 }
 
-fn copy_if_present(source: &Path, destination: &Path) -> io::Result<bool> {
+fn is_accounted(path: &Path, handled: &HashMap<PathBuf, Vec<u8>>) -> bool {
+    handled
+        .get(path)
+        .and_then(|contents| fs::read(path).ok().map(|current| current == *contents))
+        .unwrap_or(false)
+}
+
+fn copy_if_present(source: &Path, destination: &Path) -> io::Result<Option<MigrationFile>> {
     let metadata = match fs::symlink_metadata(source) {
         Ok(metadata) => metadata,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     // Wrong-type entries are unhandled, not a reason to block other files.
     if !metadata.file_type().is_file() {
-        return Ok(false);
+        return Ok(None);
     }
     let contents = fs::read(source)?;
+    if destination.exists() {
+        if fs::read(destination)? == contents {
+            return Ok(Some(MigrationFile {
+                destination: destination.to_path_buf(),
+                written: false,
+                source_contents: contents,
+            }));
+        }
+        return Ok(None);
+    }
+    if write_new_file(destination, &contents)? {
+        return Ok(Some(MigrationFile {
+            destination: destination.to_path_buf(),
+            written: true,
+            source_contents: contents,
+        }));
+    }
+    // Another writer won the race. Never replace its file; accept it only if
+    // it contains exactly the source bytes.
+    if fs::read(destination)? == contents {
+        Ok(Some(MigrationFile {
+            destination: destination.to_path_buf(),
+            written: false,
+            source_contents: contents,
+        }))
+    } else {
+        Ok(None)
+    }
+}
+
+fn convert_for_migration(
+    source: &Path,
+    output_dir: &Path,
+) -> Result<Option<MigrationFile>, MigrationError> {
+    let source_contents = fs::read(source)?;
+    let parent = output_dir.parent().unwrap_or(output_dir);
+    let temporary = TemporaryDirectory::new(parent)?;
+    let converted = convert_layout_format(source, temporary.path())?;
+    let file_name = converted.file_name().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "converted layout has no file name",
+        )
+    })?;
+    let destination = output_dir.join(file_name);
+    let converted_contents = fs::read(&converted)?;
+
+    if destination.exists() {
+        if fs::read(&destination)? == converted_contents {
+            return Ok(Some(MigrationFile {
+                destination,
+                written: false,
+                source_contents,
+            }));
+        }
+        return Ok(None);
+    }
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
-    atomic_write(destination, &contents)?;
-    Ok(true)
+    match fs::hard_link(&converted, &destination) {
+        Ok(()) => Ok(Some(MigrationFile {
+            destination,
+            written: true,
+            source_contents,
+        })),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::read(&destination)? == converted_contents {
+                Ok(Some(MigrationFile {
+                    destination,
+                    written: false,
+                    source_contents,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) => Err(MigrationError::Io(error)),
+    }
+}
+
+/// Write a new file without replacing an existing destination. A hard link
+/// publishes the fully written temporary file atomically and fails if the
+/// destination appeared in the meantime.
+fn write_new_file(destination: &Path, contents: &[u8]) -> io::Result<bool> {
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("migration");
+    let parent = destination.parent().unwrap_or_else(|| Path::new("."));
+
+    for _ in 0..128 {
+        let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temporary = parent.join(format!(".{name}.{}.{id}.tmp", std::process::id()));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(mut handle) => {
+                let result = (|| -> io::Result<bool> {
+                    handle.write_all(contents)?;
+                    handle.sync_all()?;
+                    drop(handle);
+                    match fs::hard_link(&temporary, destination) {
+                        Ok(()) => {
+                            fs::remove_file(&temporary)?;
+                            Ok(true)
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            fs::remove_file(&temporary)?;
+                            Ok(false)
+                        }
+                        Err(error) => Err(error),
+                    }
+                })();
+                if result.is_err() {
+                    let _ = fs::remove_file(&temporary);
+                }
+                return result;
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "could not allocate a temporary migration file",
+    ))
+}
+
+struct TemporaryDirectory(PathBuf);
+
+impl TemporaryDirectory {
+    fn new(parent: &Path) -> io::Result<Self> {
+        fs::create_dir_all(parent)?;
+        for _ in 0..128 {
+            let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".openbangla-migration-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate a temporary migration directory",
+        ))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TemporaryDirectory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 fn json_files(directory: &Path) -> io::Result<Vec<PathBuf>> {

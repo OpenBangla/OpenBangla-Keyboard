@@ -108,22 +108,34 @@ impl Paths {
     }
 
     /// The per-user data directory, following the XDG base directory rules.
-    pub fn user_data_dir() -> PathBuf {
+    ///
+    /// Relative XDG values are ignored. If neither an absolute XDG data home
+    /// nor an absolute home directory is available, return an error instead of
+    /// redirecting files into the process working directory.
+    pub fn user_data_dir() -> io::Result<PathBuf> {
         let base = env::var_os("XDG_DATA_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
             .or_else(|| {
                 env::var_os("HOME")
                     .filter(|value| !value.is_empty())
-                    .map(|home| PathBuf::from(home).join(".local/share"))
+                    .map(PathBuf::from)
+                    .filter(|home| home.is_absolute())
+                    .map(|home| home.join(".local/share"))
             })
-            .unwrap_or_else(|| PathBuf::from(".local/share"));
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no absolute XDG_DATA_HOME or HOME directory is available",
+                )
+            })?;
 
-        base.join("openbangla-keyboard")
+        Ok(base.join("openbangla-keyboard"))
     }
 
     /// Create the user data directory and its layouts subdirectory.
     pub fn ensure_user_dirs() -> io::Result<()> {
-        fs::create_dir_all(Self::user_data_dir().join("layouts"))
+        fs::create_dir_all(Self::user_data_dir()?.join("layouts"))
     }
 }

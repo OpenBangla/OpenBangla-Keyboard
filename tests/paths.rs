@@ -114,7 +114,10 @@ fn user_data_dir_honors_xdg_data_home() {
         ("HOME", Some("/home/ignored")),
     ]);
 
-    assert_eq!(Paths::user_data_dir(), xdg.join("openbangla-keyboard"));
+    assert_eq!(
+        Paths::user_data_dir().unwrap(),
+        xdg.join("openbangla-keyboard")
+    );
 }
 
 #[test]
@@ -123,9 +126,32 @@ fn user_data_dir_falls_back_to_home() {
     let _env = EnvRestore::new(&[("XDG_DATA_HOME", None), ("HOME", Some("/home/example"))]);
 
     assert_eq!(
-        Paths::user_data_dir(),
+        Paths::user_data_dir().unwrap(),
         PathBuf::from("/home/example/.local/share/openbangla-keyboard")
     );
+}
+
+#[test]
+fn relative_xdg_data_home_falls_back_to_an_absolute_home() {
+    let _guard = env_lock();
+    let _env = EnvRestore::new(&[
+        ("XDG_DATA_HOME", Some("relative-data")),
+        ("HOME", Some("/home/example")),
+    ]);
+
+    assert_eq!(
+        Paths::user_data_dir().unwrap(),
+        PathBuf::from("/home/example/.local/share/openbangla-keyboard")
+    );
+}
+
+#[test]
+fn missing_absolute_home_and_xdg_data_home_are_an_error() {
+    let _guard = env_lock();
+    let _env = EnvRestore::new(&[("XDG_DATA_HOME", Some("relative-data")), ("HOME", None)]);
+
+    assert!(Paths::user_data_dir().is_err());
+    assert!(Paths::ensure_user_dirs().is_err());
 }
 
 #[test]
@@ -137,6 +163,6 @@ fn ensure_user_dirs_creates_data_and_layout_directories() {
 
     Paths::ensure_user_dirs().unwrap();
 
-    assert!(Paths::user_data_dir().is_dir());
-    assert!(Paths::user_data_dir().join("layouts").is_dir());
+    assert!(Paths::user_data_dir().unwrap().is_dir());
+    assert!(Paths::user_data_dir().unwrap().join("layouts").is_dir());
 }

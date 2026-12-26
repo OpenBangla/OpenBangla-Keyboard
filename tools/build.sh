@@ -36,28 +36,6 @@ makeRpm () {
     RELEASE_FILE="/build/${RELEASE_FILENAME}"
 }
 
-makeArch () {
-    DIST=archlinux
-    echo "PACKAGER='OpenBangla Team <openbanglateam@gmail.com>'" >> /etc/makepkg.conf
-    PKGEXT=".pkg.tar.zst"
-    echo "PKGEXT='$PKGEXT'" >> /etc/makepkg.conf
-    RELEASE_FILENAME="${RELEASE_STUB}${DIST}${PKGEXT}"
-    pacman -S --noconfirm --needed base-devel cmake ninja gtk3 libibus glib2 rust cargo curl
-    # Build once before makepkg; the PKGBUILD repeats the locked build in its
-    # clean package environment.
-    (cd "$GITHUB_WORKSPACE" && cargo build --release --locked)
-    mkdir /build
-    cd /build
-    cp -fpr "$GITHUB_WORKSPACE" /build/src
-    cp "${GITHUB_WORKSPACE}/tools/PKGBUILD.stub" /build/PKGBUILD
-    sed -i "/pkgname=/a pkgver=\"${RELEASE_VERSION}\"" /build/PKGBUILD
-    useradd -m builder
-    chown -R builder:builder /build
-    sudo -u builder makepkg -fd --skipinteg
-    mv openbangla-keyboard-*${PKGEXT} ${RELEASE_FILENAME}
-    RELEASE_FILE=$(realpath "${RELEASE_FILENAME}")
-}
-
 if [[ $DIST =~ ^(ubuntu|debian) ]]; then
     apt-get -qq update
     apt-get -y install git
@@ -70,9 +48,8 @@ elif [[ $DIST =~ ^fedora ]]; then
     dnf -y install git
     BUILDFUNC=makeRpm
 elif [[ $DIST =~ ^archlinux ]]; then
-    pacman -Syyu --noconfirm --needed
-    pacman -S --noconfirm --needed base git
-    BUILDFUNC=makeArch
+    echo "Arch Linux release packages are not currently produced; use the Cargo installation instructions instead."
+    exit 1
 fi
 
 DIST=${DIST/:/}

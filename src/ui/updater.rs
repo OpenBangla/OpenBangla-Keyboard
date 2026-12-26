@@ -63,8 +63,8 @@ pub enum UpdateCheck {
     UpdateAvailable(UpdateInfo),
 }
 
-/// A user-visible result of an update check. Request errors are always
-/// included, including for automatic checks.
+/// A user-visible result of an update check. Automatic request errors are
+/// logged and suppressed; manual request errors remain visible.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateNotification {
     Error(String),
@@ -127,12 +127,18 @@ pub fn evaluate_update(input: &str, current_version: &str) -> Result<UpdateCheck
 }
 
 /// Convert a check result into the notification policy. Automatic checks may
-/// suppress an up-to-date message, but never suppress request errors.
+/// suppress an up-to-date message and log request errors without showing a
+/// modal dialog; manual checks always show request errors.
 pub fn notification_for_result(
     result: Result<UpdateCheck, String>,
     notify_no_update: bool,
+    automatic: bool,
 ) -> Option<UpdateNotification> {
     match result {
+        Err(error) if automatic => {
+            eprintln!("openbangla-gui: automatic update check failed: {error}");
+            None
+        }
         Err(error) => Some(UpdateNotification::Error(error)),
         Ok(UpdateCheck::UpToDate) if notify_no_update => Some(UpdateNotification::UpToDate),
         Ok(UpdateCheck::UpToDate) => None,
@@ -178,9 +184,10 @@ fn show_result(
     parent: &Window,
     current_version: &str,
     notify_no_update: bool,
+    automatic: bool,
     result: Result<UpdateCheck, String>,
 ) {
-    match notification_for_result(result, notify_no_update) {
+    match notification_for_result(result, notify_no_update, automatic) {
         Some(UpdateNotification::Error(error)) => show_message(
             parent,
             gtk::MessageType::Error,
@@ -232,10 +239,24 @@ fn show_result(
 }
 
 /// Check in a worker thread and deliver the result to GTK's main context.
-/// Automatic checks pass `notify_no_update = false`; manual checks can request
-/// an up-to-date message. Request errors are surfaced in both modes.
-#[allow(deprecated)]
+/// This is the manual-check entry point; request errors remain visible.
 pub fn check_for_updates(parent: &Window, current_version: &str, notify_no_update: bool) {
+    check_for_updates_with_mode(parent, current_version, notify_no_update, false);
+}
+
+/// Run an automatic startup check. Request errors are logged rather than shown
+/// as modal startup errors; update-available notifications are still shown.
+pub fn check_for_updates_automatic(parent: &Window, current_version: &str) {
+    check_for_updates_with_mode(parent, current_version, false, true);
+}
+
+#[allow(deprecated)]
+fn check_for_updates_with_mode(
+    parent: &Window,
+    current_version: &str,
+    notify_no_update: bool,
+    automatic: bool,
+) {
     let (sender, receiver) = gtk::glib::MainContext::channel(gtk::glib::Priority::default());
     let thread_version = current_version.to_owned();
     std::thread::spawn(move || {
@@ -252,7 +273,13 @@ pub fn check_for_updates(parent: &Window, current_version: &str, notify_no_updat
     let parent = parent.clone();
     let current_version = current_version.to_owned();
     let _source = receiver.attach(None, move |result| {
-        show_result(&parent, &current_version, notify_no_update, result);
+        show_result(
+            &parent,
+            &current_version,
+            notify_no_update,
+            automatic,
+            result,
+        );
         gtk::glib::ControlFlow::Break
     });
 }

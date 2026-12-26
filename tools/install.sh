@@ -86,8 +86,8 @@ case $DISTRO_NAME in
   mv -f "$HOME/OpenBangla.deb" /tmp/
   ;;
 ("arch")
-  wget -q --show-progress "${URL_STUB}/OpenBangla-Keyboard_${APP_VERSION}-archlinux.pkg.tar.zst" -O /tmp/OpenBangla.pkg.tar.zst
-  sudo pacman -U /tmp/OpenBangla.pkg.tar.zst
+  echo "Arch Linux release packages are not currently produced; use the Cargo installation instructions instead."
+  exit 1
   ;;
 ("fedora")
   # Fedora artifacts use the running release, for example fedora45.rpm.

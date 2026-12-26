@@ -67,25 +67,59 @@ pub fn migrate_legacy_at_startup(
     migrate_legacy_at_startup_with(settings, home, user, migrate_legacy)
 }
 
-fn home_directory() -> PathBuf {
-    env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+fn home_directory() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+}
+
+/// Reconcile a saved layout with the layouts visible to the frontend.
+///
+/// Discovery gives a user layout precedence over a system layout with the same
+/// name. Updating the saved path here keeps the GUI selection and the path used
+/// by `Settings::to_riti_config` in agreement.
+#[doc(hidden)]
+pub fn reconcile_selected_layout(settings: &mut Settings, layouts: &[LayoutDesc]) -> bool {
+    let selected = layouts
+        .iter()
+        .find(|layout| layout.name == settings.layout_name && layout.path == settings.layout_path)
+        .or_else(|| {
+            layouts
+                .iter()
+                .find(|layout| layout.name == settings.layout_name)
+        });
+    let Some(layout) = selected else {
+        return false;
+    };
+    if layout.path == settings.layout_path {
+        return false;
+    }
+    settings.layout_path = layout.path.clone();
+    true
 }
 
 impl AppState {
     fn load() -> Result<Self, UiError> {
         let mut settings = Settings::load();
-        let user = Paths::user_data_dir();
+        let user = Paths::user_data_dir()?;
         let mut startup_error = None;
-        match migrate_legacy_at_startup(&mut settings, &home_directory(), &user) {
-            Ok(true) => {
-                if let Err(error) = settings.save() {
-                    startup_error = Some(format!("could not save migrated settings: {error}"));
+        if let Some(home) = home_directory() {
+            match migrate_legacy_at_startup(&mut settings, &home, &user) {
+                Ok(true) => {
+                    if let Err(error) = settings.save() {
+                        startup_error = Some(format!("could not save migrated settings: {error}"));
+                    }
                 }
+                Ok(false) => {}
+                Err(error) => startup_error = Some(error.to_string()),
             }
-            Ok(false) => {}
-            Err(error) => startup_error = Some(error.to_string()),
         }
         let layouts = discover_layouts(&Paths::system_data_dir(), &user)?;
+        if reconcile_selected_layout(&mut settings, &layouts) {
+            if let Err(error) = settings.save() {
+                startup_error = Some(format!("could not save selected layout: {error}"));
+            }
+        }
         Ok(Self {
             settings,
             layouts,
@@ -187,8 +221,17 @@ fn reload_layouts(
     combo: &ComboBoxText,
     changed_handler: &gtk::glib::SignalHandlerId,
 ) -> Result<(), UiError> {
-    let layouts = discover_layouts(&Paths::system_data_dir(), &Paths::user_data_dir())?;
-    state.borrow_mut().layouts = layouts;
+    let user = Paths::user_data_dir()?;
+    let layouts = discover_layouts(&Paths::system_data_dir(), &user)?;
+    let reconciled = {
+        let mut state = state.borrow_mut();
+        let reconciled = reconcile_selected_layout(&mut state.settings, &layouts);
+        state.layouts = layouts;
+        reconciled
+    };
+    if reconciled {
+        state.borrow().settings.save()?;
+    }
     combo.block_signal(changed_handler);
     combo.remove_all();
     let active = {
@@ -348,7 +391,7 @@ pub fn run() -> Result<(), UiError> {
     }
     let update_check = state.borrow().settings.update_check;
     if update_check {
-        updater::check_for_updates(&window, env!("CARGO_PKG_VERSION"), false);
+        updater::check_for_updates_automatic(&window, env!("CARGO_PKG_VERSION"));
     }
     if (x, y) != (0, 0) {
         window.move_(x, y);
