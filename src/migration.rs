@@ -311,18 +311,17 @@ fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
 
 #[cfg(not(target_os = "linux"))]
 fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
-    if destination.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "migration destination appeared",
-        ));
-    }
-    fs::rename(source, destination)
+    // There is no renameat2 on non-Linux targets. Hard-link creation is an
+    // atomic no-replace operation; if the filesystem does not support it,
+    // return the error instead of using a check-then-rename sequence which
+    // could overwrite a destination created by another process.
+    fs::hard_link(source, destination)
 }
 
 /// Publish a fully written temporary file without replacing an existing
 /// destination. Hard links are preferred; filesystems without hard-link
-/// support use Linux's atomic no-replace rename operation instead.
+/// support use Linux's atomic no-replace rename operation instead. Other
+/// targets retry atomic hard-link publication and fail closed if unsupported.
 fn publish_new_file(
     temporary: &Path,
     destination: &Path,

@@ -61,8 +61,11 @@ Cargo Git dependency.
 - Preserve existing settings keys and XDG data locations so users do not lose
   layouts, autocorrect entries, or candidate selections.
 - Preserve the legacy migration from `~/.OpenBangla-Keyboard`, including old
-  layout conversion and the existing completion setting.
-- Keep the existing distro package artifacts and release workflow inputs.
+  layout conversion and the existing completion setting. Migration publication
+  never uses check-then-rename; non-Linux fallback requires hard-link support
+  and otherwise returns an error without replacing user data.
+- Keep the existing DEB/RPM package artifacts and release workflow inputs. Do
+  not produce official Arch Linux packages.
 
 ## Approaches
 

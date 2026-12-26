@@ -3,8 +3,26 @@ ORG='openbangla'
 PACKAGE='openbangla-keyboard'
 DISTLIST=(ubuntu debian fedora)
 RELEASE_VERSION=$(cat version.txt | head -n1)
+
+install_publish_dependencies() {
+    if command -v apt-get >/dev/null 2>&1; then
+        apt-get update -qq
+        apt-get install -y jq rpm
+    elif command -v dnf >/dev/null 2>&1; then
+        dnf install -y jq rpm
+    elif command -v zypper >/dev/null 2>&1; then
+        zypper --non-interactive install jq rpm
+    elif command -v pacman >/dev/null 2>&1; then
+        # Arch is supported only as a publishing host, not as a release target.
+        pacman -Sy --noconfirm --needed jq rpm
+    else
+        echo "No supported package manager found for jq and rpm" >&2
+        return 1
+    fi
+}
+
 jfrog bt config --user "$BINTRAY_USER" --key "$BINTRAY_APIKEY" --licenses 'GPL-3.0'
-pacman -Syyuu --noconfirm --needed jq rpm
+install_publish_dependencies || exit 1
 cd artifact
 
 gpgImport () {

@@ -155,7 +155,7 @@
 - Create: `cmake/install.cmake`
 
 - [ ] **Step 1: Make CMake packaging-only.** Remove C++ subdirectories and compiler/Qt/Rust discovery; install Cargo-built binaries and data through `cmake/install.cmake`; replace Qt package dependencies with the GTK 3 dependencies.
-- [ ] **Step 2: Adapt builds.** Run `cargo build --release --locked` before CPack/`makepkg`; install a compatible Rust toolchain in containers when distro packages are too old; update `tools/install.sh` version and distro assumptions to match the release matrix.
+- [ ] **Step 2: Adapt builds.** Run `cargo build --release --locked` before CPack; install a compatible Rust toolchain in containers when distro packages are too old; update `tools/install.sh` version and distro assumptions to match the DEB/RPM release matrix. The PKGBUILD stub is inactive and is not an official release path.
 - [ ] **Step 3: Adapt CI and releases.** Keep the existing distro matrix and artifact names; run formatting, tests, and locked builds; stop recursive submodule checkout when the submodule is removed.
 - [ ] **Step 4: Update both READMEs.** Document `cargo install --path .`, the companion installer command, GTK/iBus system dependencies, and distro packages.
 - [ ] **Step 5: Verify.** Run `cargo fmt --check`, `cargo test --workspace --locked`, `cargo build --release --locked`, and `bash -n tools/build.sh`; check that `version.txt`, `UPDATES.json`, and CPack metadata all say `2.0.0`.
