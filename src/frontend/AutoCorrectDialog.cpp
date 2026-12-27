@@ -90,7 +90,7 @@ QVariantMap AutoCorrectDialog::getEntries() {
    */
   QJsonObject::const_iterator iter = usrDict.constBegin();
   while (iter != usrDict.constEnd()) {
-    dct.insert(iter.key(), iter.value());
+    dct.insert(iter.key(), iter.value().toVariant());
 
     ++iter;
   }

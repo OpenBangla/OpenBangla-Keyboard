@@ -305,7 +305,7 @@ ConversionResult LayoutConverter::convertAvroLayout(QString path) {
     }
 
     if (xmlReader->isStartElement()) {
-      QStringRef name = xmlReader->name();
+      QStringView name = xmlReader->name();
       if (name == "Layout" || name == "KeyData") {
         continue;
       }
@@ -322,7 +322,7 @@ ConversionResult LayoutConverter::convertAvroLayout(QString path) {
         }
       }
 
-      if (!name.contains("Key") && !name.contains("Num")) {
+      if (!name.contains(u"Key") && !name.contains(u"Num")) {
         // Meta data conversion
         if (name == "LayoutName") {
           infoLayout["name"] = data;

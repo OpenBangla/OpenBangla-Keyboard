@@ -25,6 +25,7 @@
 #include <QFileDialog>
 #include <QPushButton>
 #include <QMenu>
+#include <QActionGroup>
 #include <QDir>
 #include "TopBar.h"
 #include "Layout.h"

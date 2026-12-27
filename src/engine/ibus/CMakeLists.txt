@@ -1,6 +1,6 @@
 include_directories(../riti/include ../../shared ${IBUS_INCLUDE_DIRS})
 add_executable(ibus-engine-openbangla main.cpp)
-target_link_libraries(ibus-engine-openbangla riti libShared Qt5::Core ${IBUS_LIBRARIES} dl pthread)
+target_link_libraries(ibus-engine-openbangla riti libShared Qt6::Core ${IBUS_LIBRARIES} dl pthread)
 
 configure_file(${CMAKE_SOURCE_DIR}/data/openbangla.xml.in ${CMAKE_BINARY_DIR}/data/openbangla.xml)
 

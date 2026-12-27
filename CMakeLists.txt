@@ -28,9 +28,9 @@ if(APPLE)
     include(AddSwift)
 endif()
 
-find_package(Qt5 COMPONENTS Widgets Network Svg REQUIRED)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network Svg)
 
-message(STATUS "Qt5 framework version: ${Qt5Core_VERSION}")
+message(STATUS "Qt6 framework version: ${Qt6Core_VERSION}")
 
 # Get system information. WIN32 and APPLE are defined by CMake
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -153,7 +153,7 @@ add_subdirectory(src/shared)
 # uninstall target
 if(NOT TARGET uninstall)
     configure_file(
-            "${CMAKE_MODULE_PATH}/cmake_uninstall.cmake.in"
+            "${CMAKE_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in"
             "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake"
             IMMEDIATE @ONLY)
 
