@@ -25,7 +25,7 @@ jobs:
       - name: update-system
         run: sudo apt-get update -qq
       - name: install-deps
-        run: sudo apt-get -y install build-essential clang cmake rustc cargo libibus-1.0-dev libfcitx5core-dev libzstd-dev qtbase5-dev qtbase5-dev-tools libqt5svg5-dev
+        run: sudo apt-get -y install build-essential clang cmake rustc cargo libibus-1.0-dev libfcitx5core-dev libzstd-dev qt6-base-dev qt6-base-dev-tools libqt6svg6-dev
       - name: make
         env: ${{ matrix.env }}
         run: |
