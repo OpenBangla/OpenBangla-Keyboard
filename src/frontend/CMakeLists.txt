@@ -93,18 +93,22 @@ if(APPLE)
     )
 
     get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
-        get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-        find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${_qt_bin_dir}")
-    
-        add_custom_command(TARGET openbangla-gui POST_BUILD
-            COMMAND "${MACDEPLOYQT_EXECUTABLE}"
-                    "$<TARGET_BUNDLE_DIR:openbangla-gui>"
-                    -always-overwrite
-            COMMAND codesign --force --deep --sign -
-                    "$<TARGET_BUNDLE_DIR:openbangla-gui>"
-            COMMENT "Deploying Qt and signing app"
-            VERBATIM
-        )
+    get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
+    find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${_qt_bin_dir}")
+
+    if(NOT MACDEPLOYQT_EXECUTABLE)
+        message(FATAL_ERROR "macdeployqt is required to bundle Qt with the macOS app")
+    endif()
+
+    add_custom_command(TARGET openbangla-gui POST_BUILD
+        COMMAND "${MACDEPLOYQT_EXECUTABLE}"
+                "$<TARGET_BUNDLE_DIR:openbangla-gui>"
+                -always-overwrite
+        COMMAND codesign --force --deep --sign -
+                "$<TARGET_BUNDLE_DIR:openbangla-gui>"
+        COMMENT "Deploying Qt and signing app"
+        VERBATIM
+    )
 else()
     add_executable(openbangla-gui ${SRC_MAIN} ${SRC_GUI})
 endif()

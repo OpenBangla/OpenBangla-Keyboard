@@ -46,7 +46,7 @@ jobs:
       - name: install-qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.7.3'
+          version: '6.8.3'
           arch: win64_msvc2022_64
 
       - name: install-rust-i686-target
@@ -56,7 +56,7 @@ jobs:
         run: |
           mkdir build
           cd build
-          cmake .. -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake .. -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
           cmake --build . --config Release
 
   build-windows-arm:
@@ -100,15 +100,18 @@ jobs:
           submodules: recursive
 
       - name: install-deps
-        run: brew install cmake qt@5 zstd ninja
+        run: brew install cmake zstd ninja
 
-      - name: setup-qt
-        run: echo "$(brew --prefix qt@5)/bin" >> $GITHUB_PATH
+      - name: install-qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: clang_64
 
       - name: build
         run: |
           mkdir build
           cd build
-          cmake .. -DCMAKE_PREFIX_PATH="$(brew --prefix qt@5);$(brew --prefix zstd)" -GNinja
+          cmake .. -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR;$(brew --prefix zstd)" -GNinja
           ninja
 

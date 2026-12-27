@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.29)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Qt 6.8 supports macOS 12 and later. Set this before project() enables compilers.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0)
+endif()
+
 file(STRINGS "${CMAKE_SOURCE_DIR}/version.txt" VERSION_STRING LIMIT_COUNT 1 REGEX "^.+")
 project("OpenBangla-Keyboard" VERSION ${VERSION_STRING})
 set(APP_NAME "OpenBangla-Keyboard")
@@ -133,7 +138,6 @@ endif()
 if(APPLE)
     find_package(zstd CONFIG REQUIRED)
 
-    set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15)
     set(CMAKE_INSTALL_PREFIX "/")
 
     # Determine host architectures for the .pkg installer distribution.
