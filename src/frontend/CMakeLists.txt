@@ -114,11 +114,11 @@ target_link_libraries(openbangla-gui ${LINK_LIBS})
 if(WIN32)
     get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-    find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt-qt5 windeployqt HINTS "${_qt_bin_dir}")
+    find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt windeployqt6 HINTS "${_qt_bin_dir}")
 
     set(_windeployqt_flags "")
     if(MINGW)
-        list(APPEND _windeployqt_flags --no-angle --no-opengl-sw)
+        list(APPEND _windeployqt_flags --no-opengl-sw)
     endif()
 
     add_custom_command(TARGET openbangla-gui POST_BUILD
@@ -137,7 +137,7 @@ if(WIN32)
 
     # Deploy Qt DLLs alongside the installed executable
     if(MINGW)
-        install(CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\" --no-angle --no-opengl-sw \"\${CMAKE_INSTALL_PREFIX}/openbangla-gui.exe\")")
+        install(CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\" --no-opengl-sw \"\${CMAKE_INSTALL_PREFIX}/openbangla-gui.exe\")")
         # windeployqt bundles Qt's own DLLs/plugins but not the MSYS2/Clang runtime
         # DLLs (libc++, libunwind, libwinpthread) nor Qt's third-party dependencies
         # (libpng, pcre2, harfbuzz, ...). Resolve and copy that closure so the app
