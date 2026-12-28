@@ -216,6 +216,8 @@ class OpenBanglaIMKInputController: IMKInputController {
         self._selectedCandidateIndex = UInt(target)
         self._composedString = suggestion.preEditText(at: self._selectedCandidateIndex)
         candidatePanel.setHighlighted(target)
+        // the inline text follows the selection, like the ibus preedit
+        writeMarkToClient(downcastSender(self.client()), self._composedString)
     }
 
     // caret position
@@ -357,7 +359,8 @@ class OpenBanglaIMKInputController: IMKInputController {
                               highlighted: Int(self._selectedCandidateIndex),
                               vertical: !settings.candidateWinHorizontal,
                               caretRect: caretRect(client),
-                              appearance: clientAppearance(client))
+                              appearance: clientAppearance(client),
+                              auxiliaryText: self._ritiSuggestion?.auxiliaryText)
     }
 
     /// The client view's appearance (its light/dark mode). Not part of the public IMKTextInput protocol,
@@ -388,7 +391,8 @@ class OpenBanglaIMKInputController: IMKInputController {
             _ = queryCompositionRect(client, "pre-mark")
         }
 
-        writeMarkToClient(client, self._originalString)
+        // inline: the selected candidate (the typed text is shown in the panel)
+        writeMarkToClient(client, self._composedString)
 
         if self._candidates.isEmpty {
             candidatePanel.hide()

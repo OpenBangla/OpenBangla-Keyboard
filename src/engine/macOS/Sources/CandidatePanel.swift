@@ -67,8 +67,11 @@ final class CandidatePanel: NSPanel {
     ///   panel keeps its current position.
     /// - Parameter appearance: the client's appearance (light/dark); nil falls
     ///   back to our own app's appearance.
+    /// - Parameter auxiliaryText: the text the user typed, shown in a header row
+    ///   above the candidates; nil or empty hides the header.
     func update(candidates: [String], highlighted: Int, vertical: Bool,
-                caretRect: NSRect?, appearance: NSAppearance? = nil) {
+                caretRect: NSRect?, appearance: NSAppearance? = nil,
+                auxiliaryText: String? = nil) {
         guard !candidates.isEmpty else {
             hide()
             return
@@ -77,6 +80,7 @@ final class CandidatePanel: NSPanel {
         candidateView.candidates = candidates
         candidateView.highlighted = highlighted
         candidateView.vertical = vertical
+        candidateView.auxiliaryText = auxiliaryText ?? ""
         candidateView.hovered = nil
 
         if let rect = caretRect {
@@ -179,11 +183,19 @@ private final class CandidateView: NSView {
         /// The small index number before each candidate.
         static let labelFont = NSFont.systemFont(ofSize: 9)
         static let labelGap: CGFloat = 6
+        /// Header row showing the typed (auxiliary) text.
+        /// One step below the candidates so it reads as context, not a caption.
+        static let headerFont = NSFont.systemFont(ofSize: 15)
+        /// Equal space above the typed text's x-height and below its baseline
+        /// (the typed text is mostly lowercase roman, so the x-height is its
+        /// visual mass). The candidate rows add their own top padding below.
+        static let headerPadding: CGFloat = 10
     }
 
     var candidates: [String] = []
     var highlighted: Int = 0
     var vertical: Bool = false
+    var auxiliaryText: String = ""
     var hovered: Int? {
         didSet { if hovered != oldValue { needsDisplay = true } }
     }
@@ -194,14 +206,46 @@ private final class CandidateView: NSView {
     private var labelSizes: [NSSize] = []
     /// Width of the label column; the widest label in vertical layout.
     private var labelColumnWidths: [CGFloat] = []
+    /// Header text frame and the total header height (0 when there is no header).
+    private var headerTextRect: NSRect = .zero
+    private var headerHeight: CGFloat = 0
     private var trackingArea: NSTrackingArea?
 
     override var isFlipped: Bool { true }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    /// Compute item rects and return the size of the whole panel.
+    /// Compute the header and item rects and return the size of the whole panel.
     func layoutItems() -> NSSize {
+        let headerSize = auxiliaryText.isEmpty ? NSSize.zero : measure(header(auxiliaryText))
+        let font = Style.headerFont
+        headerHeight = auxiliaryText.isEmpty ? 0 : ceil(2 * Style.headerPadding + font.xHeight)
+
+        var size = layoutCandidates()
+        guard headerHeight > 0 else { return size }
+
+        // Items go below the header.
+        itemRects = itemRects.map { $0.offsetBy(dx: 0, dy: headerHeight) }
+        // Line the typed word up with the first candidate's word.
+        let textX = (itemRects.first?.minX ?? 0) + Style.leadingPadding
+            + (labelColumnWidths.first ?? 0) + Style.labelGap
+        headerTextRect = NSRect(x: textX, y: Style.headerPadding - (font.ascender - font.xHeight),
+                                width: headerSize.width, height: headerSize.height)
+        size.width = max(size.width, ceil(headerTextRect.maxX + Style.trailingPadding))
+        size.height += headerHeight
+
+        // A header wider than the candidates widens the panel; stretch the
+        // items so the highlight still runs edge to edge.
+        let rowMaxX = size.width - Style.inset
+        if vertical {
+            itemRects = itemRects.map { NSRect(x: $0.minX, y: $0.minY, width: rowMaxX - $0.minX, height: $0.height) }
+        } else if let last = itemRects.last, last.maxX < rowMaxX {
+            itemRects[itemRects.count - 1].size.width = rowMaxX - last.minX
+        }
+        return size
+    }
+
+    private func layoutCandidates() -> NSSize {
         textSizes = candidates.map { measure(attributed($0, color: .labelColor)) }
         labelSizes = candidates.indices.map { measure(label($0, color: .secondaryLabelColor)) }
 
@@ -244,6 +288,12 @@ private final class CandidateView: NSView {
         NSBezierPath(roundedRect: bounds,
                      xRadius: CandidatePanel.Style.cornerRadius,
                      yRadius: CandidatePanel.Style.cornerRadius).addClip()
+
+        if headerHeight > 0 {
+            header(auxiliaryText).draw(with: headerTextRect,
+                                       options: [.usesLineFragmentOrigin, .usesFontLeading])
+        }
+
         for (i, candidate) in candidates.enumerated() where i < itemRects.count {
             let rect = itemRects[i]
             var textColor = NSColor.labelColor
@@ -284,6 +334,11 @@ private final class CandidateView: NSView {
                                                     height: CGFloat.greatestFiniteMagnitude),
                                        options: [.usesLineFragmentOrigin, .usesFontLeading])
         return NSSize(width: ceil(rect.width), height: ceil(rect.height))
+    }
+
+    private func header(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: Style.headerFont,
+                                                      .foregroundColor: NSColor.labelColor.withAlphaComponent(0.75)])
     }
 
     private func label(_ index: Int, color: NSColor) -> NSAttributedString {
