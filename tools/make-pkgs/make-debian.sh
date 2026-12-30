@@ -13,10 +13,17 @@ source "$FILE_DIR_OBK"config.bash > /dev/null 2>&1
 #DEBUG
 log_debug "$0"
 
+# develop needs Qt 6, master still needs Qt 5
+if [[ "$BRANCH_OBK" = 'develop' ]]; then
+    QT_PACKAGES=(qt6-base-dev qt6-base-dev-tools libqt6svg6-dev)
+else
+    QT_PACKAGES=(qtbase5-dev qtbase5-dev-tools)
+fi
+
 #update the system and install builddeps
 {
     sudo apt update -y && sudo apt upgrade -y
-    sudo apt-get install -y build-essential file rustc cargo cmake meson ninja-build libibus-1.0-dev libfcitx5core-dev fcitx5 qtbase5-dev qtbase5-dev-tools libzstd-dev git
+    sudo apt-get install -y build-essential file rustc cargo cmake meson ninja-build libibus-1.0-dev libfcitx5core-dev fcitx5 "${QT_PACKAGES[@]}" libzstd-dev git
 } || { echo "Error: could not install packages. Exiting..." && exit 1 ;}
 
 #call buildscript
