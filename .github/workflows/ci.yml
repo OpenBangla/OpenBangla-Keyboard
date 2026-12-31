@@ -105,7 +105,9 @@ jobs:
       - name: install-qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '6.8.3'
+          # Qt older than 6.9.2 links the AGL framework, which the macOS 26 SDK removed.
+          # Qt 6.10 and later need macOS 13, but we still target macOS 12.
+          version: '6.9.3'
           arch: clang_64
 
       - name: build
