@@ -13,10 +13,17 @@ source "$FILE_DIR_OBK"config.bash > /dev/null 2>&1
 #DEBUG
 log_debug "$0"
 
+# develop needs Qt 6, master still needs Qt 5
+if [[ "$BRANCH_OBK" = 'develop' ]]; then
+    QT_PACKAGES=(qt6-qtbase-devel qt6-qtsvg-devel)
+else
+    QT_PACKAGES=(qt5-qtdeclarative-devel)
+fi
+
 #update the system and install builddeps
 {   
     sudo dnf -y update
-    sudo dnf -y install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel libzstd-devel fcitx5 fcitx5-devel ibus ibus-devel ninja-build curl meson git
+    sudo dnf -y install @buildsys-build rust cargo cmake "${QT_PACKAGES[@]}" libzstd-devel fcitx5 fcitx5-devel ibus ibus-devel ninja-build curl meson git
 } || { echo "Error: could not install packages. Exiting..." && exit 1 ;}
 
 #call buildscript

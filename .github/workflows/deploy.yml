@@ -73,8 +73,8 @@ jobs:
       - name: install-qt
         uses: jurplel/install-qt-action@v4
         with:
-          version: '5.15.2'
-          arch: win64_msvc2019_64
+          version: '6.8.3'
+          arch: win64_msvc2022_64
 
       - name: install-rust-i686-target
         run: rustup target add i686-pc-windows-msvc
@@ -86,7 +86,7 @@ jobs:
         run: |
           mkdir build
           cd build
-          cmake .. -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows
+          cmake .. -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows -DCMAKE_PREFIX_PATH="$env:QT_ROOT_DIR"
           cmake --build . --config Release
           cpack -G NSIS -C Release
 
@@ -113,9 +113,9 @@ jobs:
             mingw-w64-clang-aarch64-cmake
             mingw-w64-clang-aarch64-clang
             mingw-w64-clang-aarch64-ninja
-            mingw-w64-clang-aarch64-qt5-base
-            mingw-w64-clang-aarch64-qt5-svg
-            mingw-w64-clang-aarch64-qt5-tools
+            mingw-w64-clang-aarch64-qt6-base
+            mingw-w64-clang-aarch64-qt6-svg
+            mingw-w64-clang-aarch64-qt6-tools
             mingw-w64-clang-aarch64-zstd
             mingw-w64-clang-aarch64-rust
 

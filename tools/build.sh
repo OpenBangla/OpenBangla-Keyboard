@@ -12,7 +12,7 @@ makeDeb () {
     esac
     export ARCH_SUFFIX
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}${ARCH_SUFFIX}.deb"
-    apt-get -y install build-essential pkg-config libibus-1.0-dev libfcitx5core-dev cmake libzstd-dev ninja-build curl qtbase5-dev qtbase5-dev-tools file
+    apt-get -y install build-essential pkg-config libibus-1.0-dev libfcitx5core-dev cmake libzstd-dev ninja-build curl qt6-base-dev qt6-base-dev-tools libqt6svg6-dev file
     curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
     
     cmake -H"$GITHUB_WORKSPACE" -B/build -GNinja -DCMAKE_INSTALL_PREFIX="/usr" -DENABLE_BOTH=ON -DCPACK_GENERATOR=DEB
@@ -25,7 +25,7 @@ makeRpmFedora () {
     ARCH_SUFFIX=".${RAW_ARCH}"
     export ARCH_SUFFIX
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}${ARCH_SUFFIX}.rpm"
-    dnf install -y --allowerasing @buildsys-build cmake ibus-devel fcitx5-devel libzstd-devel qt5-qtdeclarative-devel ninja-build curl
+    dnf install -y --allowerasing @buildsys-build cmake ibus-devel fcitx5-devel libzstd-devel qt6-qtbase-devel qt6-qtsvg-devel ninja-build curl
     curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
     
     cmake -H"$GITHUB_WORKSPACE" -B/build -GNinja -DCMAKE_INSTALL_PREFIX="/usr" -DENABLE_BOTH=ON -DCPACK_GENERATOR=RPM
@@ -41,7 +41,7 @@ makeRpmOpenSuse () {
     export ARCH_SUFFIX
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}${ARCH_SUFFIX}.rpm"
 
-    zypper --non-interactive install --force-resolution libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel cmake ninja ibus-devel fcitx5-devel gcc  gcc-c++ curl rpm-build
+    zypper --non-interactive install --force-resolution qt6-base-devel qt6-svg-devel libzstd-devel cmake ninja ibus-devel fcitx5-devel gcc  gcc-c++ curl rpm-build
     curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --default-toolchain stable
     
     cmake -H"$GITHUB_WORKSPACE" -B/build -GNinja -DCMAKE_INSTALL_PREFIX="/usr" -DENABLE_BOTH=ON -DCPACK_GENERATOR=RPM
@@ -58,7 +58,7 @@ makeArch () {
     PKGEXT=".pkg.tar.zst"
     echo "PKGEXT='$PKGEXT'" >> /etc/makepkg.conf
     RELEASE_FILENAME="${RELEASE_STUB}${DIST}${ARCH_SUFFIX}${PKGEXT}"
-    pacman -S --noconfirm --needed base-devel cmake libibus zstd qt5-base rust curl
+    pacman -S --noconfirm --needed base-devel cmake libibus zstd qt6-base qt6-svg rust curl
     mkdir /build
     cd /build
     cp -fpr "$GITHUB_WORKSPACE" /build/src

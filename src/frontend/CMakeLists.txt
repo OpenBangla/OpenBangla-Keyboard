@@ -23,7 +23,7 @@ set(SRC_MAIN main.cpp
         AvroPhonetic.cpp
         PlatformConfig.cpp)
 
-set(LINK_LIBS libShared Qt5::Widgets Qt5::Network Qt5::Svg platform)
+set(LINK_LIBS libShared Qt6::Widgets Qt6::Network Qt6::Svg platform)
 
 if(OS_LINUX)
     list(APPEND LINK_LIBS ${ZSTD_LIBRARIES})
@@ -92,19 +92,23 @@ if(APPLE)
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
     )
 
-    get_target_property(_qmake_executable Qt5::qmake IMPORTED_LOCATION)
-        get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-        find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${_qt_bin_dir}")
-    
-        add_custom_command(TARGET openbangla-gui POST_BUILD
-            COMMAND "${MACDEPLOYQT_EXECUTABLE}"
-                    "$<TARGET_BUNDLE_DIR:openbangla-gui>"
-                    -always-overwrite
-            COMMAND codesign --force --deep --sign -
-                    "$<TARGET_BUNDLE_DIR:openbangla-gui>"
-            COMMENT "Deploying Qt and signing app"
-            VERBATIM
-        )
+    get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
+    get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
+    find_program(MACDEPLOYQT_EXECUTABLE macdeployqt HINTS "${_qt_bin_dir}")
+
+    if(NOT MACDEPLOYQT_EXECUTABLE)
+        message(FATAL_ERROR "macdeployqt is required to bundle Qt with the macOS app")
+    endif()
+
+    add_custom_command(TARGET openbangla-gui POST_BUILD
+        COMMAND "${MACDEPLOYQT_EXECUTABLE}"
+                "$<TARGET_BUNDLE_DIR:openbangla-gui>"
+                -always-overwrite
+        COMMAND codesign --force --deep --sign -
+                "$<TARGET_BUNDLE_DIR:openbangla-gui>"
+        COMMENT "Deploying Qt and signing app"
+        VERBATIM
+    )
 else()
     add_executable(openbangla-gui ${SRC_MAIN} ${SRC_GUI})
 endif()
@@ -112,13 +116,13 @@ endif()
 target_link_libraries(openbangla-gui ${LINK_LIBS})
 
 if(WIN32)
-    get_target_property(_qmake_executable Qt5::qmake IMPORTED_LOCATION)
+    get_target_property(_qmake_executable Qt6::qmake IMPORTED_LOCATION)
     get_filename_component(_qt_bin_dir "${_qmake_executable}" DIRECTORY)
-    find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt-qt5 windeployqt HINTS "${_qt_bin_dir}")
+    find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt windeployqt6 HINTS "${_qt_bin_dir}")
 
     set(_windeployqt_flags "")
     if(MINGW)
-        list(APPEND _windeployqt_flags --no-angle --no-opengl-sw)
+        list(APPEND _windeployqt_flags --no-opengl-sw)
     endif()
 
     add_custom_command(TARGET openbangla-gui POST_BUILD
@@ -137,7 +141,7 @@ if(WIN32)
 
     # Deploy Qt DLLs alongside the installed executable
     if(MINGW)
-        install(CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\" --no-angle --no-opengl-sw \"\${CMAKE_INSTALL_PREFIX}/openbangla-gui.exe\")")
+        install(CODE "execute_process(COMMAND \"${WINDEPLOYQT_EXECUTABLE}\" --no-opengl-sw \"\${CMAKE_INSTALL_PREFIX}/openbangla-gui.exe\")")
         # windeployqt bundles Qt's own DLLs/plugins but not the MSYS2/Clang runtime
         # DLLs (libc++, libunwind, libwinpthread) nor Qt's third-party dependencies
         # (libpng, pcre2, harfbuzz, ...). Resolve and copy that closure so the app

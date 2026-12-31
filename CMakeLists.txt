@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.29)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 
+if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Qt 6.8 supports macOS 12 and later. Set this before project() enables compilers.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0)
+endif()
+
 file(STRINGS "${CMAKE_SOURCE_DIR}/version.txt" VERSION_STRING LIMIT_COUNT 1 REGEX "^.+")
 project("OpenBangla-Keyboard" VERSION ${VERSION_STRING})
 set(APP_NAME "OpenBangla-Keyboard")
@@ -28,9 +33,9 @@ if(APPLE)
     include(AddSwift)
 endif()
 
-find_package(Qt5 COMPONENTS Widgets Network Svg REQUIRED)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network Svg)
 
-message(STATUS "Qt5 framework version: ${Qt5Core_VERSION}")
+message(STATUS "Qt6 framework version: ${Qt6Core_VERSION}")
 
 # Get system information. WIN32 and APPLE are defined by CMake
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -133,7 +138,6 @@ endif()
 if(APPLE)
     find_package(zstd CONFIG REQUIRED)
 
-    set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15)
     set(CMAKE_INSTALL_PREFIX "/")
 
     # Determine host architectures for the .pkg installer distribution.
@@ -153,7 +157,7 @@ add_subdirectory(src/shared)
 # uninstall target
 if(NOT TARGET uninstall)
     configure_file(
-            "${CMAKE_MODULE_PATH}/cmake_uninstall.cmake.in"
+            "${CMAKE_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in"
             "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake"
             IMMEDIATE @ONLY)
 
@@ -204,22 +208,25 @@ set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/share/applications" "/us
                                                   "/usr/share/icons/hicolor/48x48" "/usr/share/icons/hicolor/48x48/apps"
                                                   "/usr/share/icons/hicolor/512x512" "/usr/share/icons/hicolor/512x512/apps")
 # Configure CPack on the basis of which backend we are building for.
+# Qt6 runtime library dependencies are detected automatically by CPack RPM/DEB
+# (qt6-qtbase/qt6-qtsvg on Fedora, libQt6*6 on openSUSE), so no hardcoded Qt
+# package name is needed here.
 if(ENABLE_IBUS)
     ## IBUS
     # set(CPACK_PACKAGE_NAME "ibus-openbangla")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "ibus (>= 1.5.1)")
-    set(CPACK_RPM_PACKAGE_REQUIRES "qt5-qtbase >= 5.9.0, ibus >= 1.5.1, ibus-libs >= 1.5.1, libzstd >= 1.3.3")
+    set(CPACK_RPM_PACKAGE_REQUIRES "ibus >= 1.5.1, ibus-libs >= 1.5.1, libzstd >= 1.3.3")
     list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/share/ibus" "/usr/share/ibus/component")
 elseif(ENABLE_FCITX)
     ## FCITX
     # set(CPACK_PACKAGE_NAME "fcitx-openbangla")
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5 (>= 5.0.5)")
-    set(CPACK_RPM_PACKAGE_REQUIRES "qt5-qtbase >= 5.9.0, libzstd >= 1.3.3, fcitx5 >= 5.0.5")
+    set(CPACK_RPM_PACKAGE_REQUIRES "libzstd >= 1.3.3, fcitx5 >= 5.0.5")
     list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/lib64/fcitx5" "/usr/share/fcitx5" "/usr/share/fcitx5/inputmethod" "/usr/share/fcitx5/addon")
 elseif(ENABLE_BOTH)
     set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5 (>= 5.0.5) | ibus (>= 1.5.1)")
     set(CPACK_RPM_PACKAGE_REQUIRES
-        "(ibus >= 1.5.1 if gnome-shell else fcitx5 >= 5.0.5), (gnome-shell-extension-appindicator if gnome-shell), qt5-qtbase >= 5.15.0, libzstd >= 1.3.3"
+        "(ibus >= 1.5.1 if gnome-shell else fcitx5 >= 5.0.5), (gnome-shell-extension-appindicator if gnome-shell), libzstd >= 1.3.3"
     )
     list(APPEND CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION "/usr/share/ibus" "/usr/share/ibus/component" "/usr/lib64/fcitx5" 
                                                               "/usr/share/fcitx5" "/usr/share/fcitx5/inputmethod" "/usr/share/fcitx5/addon")

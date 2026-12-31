@@ -120,38 +120,38 @@ OpenBangla Keyboard currently has the following build dependencies:
 * Rust 1.34.0 or later
 * GNU Make or Ninja
 * CMake
-* Qt 5.15 or later
+* Qt 6 (Base and SVG modules)
 * iBus development library
 * Zstandard compression library (zstd)
 
 === Ubuntu & Debian derivatives
 On a Ubuntu/Debian system you can easily install them like this:
 ```bash
-sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qtbase5-dev qtbase5-dev-tools libzstd-dev
+sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qt6-base-dev qt6-base-dev-tools libqt6svg6-dev libzstd-dev
 ```
 
 === Fedora
 On a Fedora system you can easily install them like this:
 ```bash
-sudo dnf install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel ibus-devel libzstd-devel
+sudo dnf install @buildsys-build rust cargo cmake qt6-qtbase-devel qt6-qtsvg-devel ibus-devel libzstd-devel
 ```
 
 === Arch Linux & it's derivatives
 On a Arch Linux / Arch Based system you can easily install them like this:
 ```bash
-sudo pacman -S base-devel rust cmake qt5-base libibus zstd
+sudo pacman -S base-devel rust cmake qt6-base qt6-svg libibus zstd
 ```
 
 === openSUSE
 On openSUSE & derivatives you can easily install them like this:
 ```bash
-sudo zypper install libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
+sudo zypper install qt6-base-devel qt6-svg-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
 ```
 
 === Solus
 On Solus you can easily install them like this:
 ```bash
-sudo eopkg install -c system.devel rust qt5-base-devel ibus-devel zstd-devel git
+sudo eopkg install -c system.devel rust qt6-base-devel qt6-svg-devel ibus-devel zstd-devel git
 ```
 
 === Finally

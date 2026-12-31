@@ -120,38 +120,38 @@ https://github.com/OpenBangla/OpenBangla-Keyboard/discussions[গিটহাব
 * Rust 1.34.0 or later
 * GNU Make or Ninja
 * CMake
-* Qt 5.15 or later
+* Qt 6 (Base and SVG modules)
 * iBus development library
 * Zstandard compression library (zstd)
 
 === উবুন্টু এবং ডেবিয়ান ভিত্তিক
 উবুন্টু/ডেবিয়ান ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qtbase5-dev qtbase5-dev-tools libzstd-dev
+sudo apt-get install build-essential rustc cargo cmake libibus-1.0-dev qt6-base-dev qt6-base-dev-tools libqt6svg6-dev libzstd-dev
 ```
 
 === ফেদোরা
 ফেদোরাতে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo dnf install @buildsys-build rust cargo cmake qt5-qtdeclarative-devel ibus-devel libzstd-devel
+sudo dnf install @buildsys-build rust cargo cmake qt6-qtbase-devel qt6-qtsvg-devel ibus-devel libzstd-devel
 ```
 
 === আর্চলিনাক্স ভিত্তিক
 আর্চলিনাক্স ভিত্তিক সিস্টেমে ডিপেন্ডেসিগুলো ইনস্টলের কমান্ড:
 ```bash
-sudo pacman -S base-devel rust cmake qt5-base libibus zstd
+sudo pacman -S base-devel rust cmake qt6-base qt6-svg libibus zstd
 ```
 
 === ওপেনসুস ভিত্তিক
 ওপেনসুস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
 ```bash
-sudo zypper install libQt5Core-devel libQt5Widgets-devel libQt5Network-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
+sudo zypper install qt6-base-devel qt6-svg-devel libzstd-devel libzstd1 cmake make ninja rust ibus-devel ibus clang gcc patterns-devel-base-devel_basis
 ```
 
 === সোলাস
 সোলাস ভিত্তিক সিস্টেমে ডিপেন্ডেন্সিগুলো ইন্সটলের কমান্ড:
 ```bash
-sudo eopkg install -c system.devel rust qt5-base-devel ibus-devel zstd-devel git cargo
+sudo eopkg install -c system.devel rust qt6-base-devel qt6-svg-devel ibus-devel zstd-devel git cargo
 ```
 
 === শেষ ধাপ

@@ -1,15 +1,15 @@
 # Experimental
 
 ```
-brew install qt@5 zstd
+brew install qtbase qtsvg zstd
 ```
 
 ```
-cmake -DCMAKE_PREFIX_PATH=/opt/homebrew/opt/qt@5 ..
+cmake -DCMAKE_PREFIX_PATH=/opt/homebrew ..
 ```
 
 For Intel Macs:
 
 ```
-cmake -DCMAKE_PREFIX_PATH=/usr/local/opt/qt@5 ..
+cmake -DCMAKE_PREFIX_PATH=/usr/local ..
 ```
